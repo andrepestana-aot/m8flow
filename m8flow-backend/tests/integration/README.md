@@ -74,6 +74,7 @@ with that core. The existing scheduler poller delivers collaboration messages.
 | `test_schema_matches_core.py` | The migrated schema matches core's ORM; the runtime role is subject to RLS |
 | `test_message_correlation.py` | HTTP delivery, replay, ambiguous or missing matches, tenant isolation, and upgrades from both previous host heads |
 | `test_collaboration.py` | Modeled collaboration messages and delivery across isolated tenants |
+| `test_service_account_poc.py` | Proof of concept, patched in from `service_account_poc.py`: registered machine clients, tenant binding, denied operations, disabling, platform clients. Set `M8FLOW_TEST_KEYCLOAK_URL` (disposable, admin/admin) to add the real-token check |
 | `test_seed_complaint.py` | All four complaint paths with real signal events, losing-branch cancellation, separate role users, and tenant RLS |
 
 `tests/unit/m8flow_backend/test_core_contract.py` is the fast companion: it
