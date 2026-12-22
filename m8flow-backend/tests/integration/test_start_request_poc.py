@@ -10,7 +10,8 @@ import pytest
 import sqlalchemy as sa
 
 from . import start_request_poc as poc
-from .support import new_tenant_id, provision_member, save_model, tenant_session
+from .support import FIXTURES, new_tenant_id, provision_member, save_model, tenant_session
+from .test_service_tasks import connector_proxy  # noqa: F401
 
 MODEL = "forms/once"
 DATA = {"name": "Ana", "code": "123"}
@@ -118,6 +119,75 @@ def test_a_replacement_client_does_not_reopen_a_submission(tenant, admin_engine)
     first, _ = _start(tenant, submission)
     assert _start(tenant, submission, user_id=replacement) == (first, False)
     assert _start(tenant, submission, integration="another-app")[1]
+
+
+def test_a_form_field_cannot_replace_the_submission_key(tenant, admin_engine):
+    from sqlalchemy.exc import DBAPIError
+
+    from m8flow_backend import workflow
+
+    submission = str(uuid.uuid4())
+    first, _ = _start(tenant, submission)
+    with tenant_session(tenant[0]) as session:
+        [task] = workflow.list_pending_tasks(session, tenant_id=tenant[0], user_id=tenant[1])
+        workflow.claim(session, tenant_id=tenant[0], work_item_id=task.id, user_id=tenant[1])
+
+    def complete(payload):
+        with tenant_session(tenant[0]) as session:
+            workflow.complete(
+                session, tenant_id=tenant[0], work_item_id=task.id, user_id=tenant[1], task_payload=payload
+            )
+
+    with pytest.raises(DBAPIError, match="read-only"):
+        complete({poc.SUBMISSION_KEY: "sha256:other"})
+    assert _start(tenant, submission) == (first, False)
+    complete({"approved": "yes"})
+    assert _start(tenant, submission) == (first, False)
+    assert [status for _, status, _ in _rows(admin_engine, tenant)] == ["complete"]
+
+
+def test_repeating_a_request_does_not_retry_a_failed_external_step(tenant, admin_engine, connector_proxy):  # noqa: F811
+    from m8flow_backend.errors import ApiError
+
+    _call_first(tenant)
+    connector_proxy.fail_with = 500
+    submission = str(uuid.uuid4())
+    with pytest.raises(ApiError):
+        _start(tenant, submission)
+    [(failed, status, _)] = _rows(admin_engine, tenant)
+    assert status == "error"
+    assert _start(tenant, submission) == (failed, False)
+    assert len(connector_proxy.posts) == 1
+
+
+def test_known_limit_a_crash_after_an_external_call_repeats_it(
+    tenant, admin_engine, connector_proxy, monkeypatch  # noqa: F811
+):
+    from m8flow_core.services import workflow_runtime
+
+    _call_first(tenant)
+    submission = str(uuid.uuid4())
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow_runtime, "_finalize_initialized_process_instance_workflow", _crash)
+        with pytest.raises(RuntimeError, match="crash"):
+            _start(tenant, submission)
+    assert _start(tenant, submission)[1] is False
+    assert len(_rows(admin_engine, tenant)) == 1
+    assert len(connector_proxy.posts) == 2
+
+
+def _call_first(tenant):
+    """Republish the model with its external call before the approval."""
+    xml = (FIXTURES / "approval_then_http.bpmn").read_text(encoding="utf-8")
+    for old, new in (
+        ('sourceRef="start" targetRef="approve"', 'sourceRef="start" targetRef="post_api"'),
+        ('sourceRef="post_api" targetRef="end"', 'sourceRef="approve" targetRef="end"'),
+        ('id="f2" sourceRef="approve" targetRef="post_api"', 'id="f2" sourceRef="post_api" targetRef="approve"'),
+    ):
+        assert old in xml
+        xml = xml.replace(old, new)
+    with tenant_session(tenant[0]) as session:
+        save_model(session, tenant_id=tenant[0], user_id=tenant[1], path=MODEL, fixture="", xml=xml)
 
 
 def test_start_data_keeps_its_types(tenant):

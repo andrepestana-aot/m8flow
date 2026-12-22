@@ -3,7 +3,8 @@
 Not production code. It needs no change in core because core writes the instance and
 its start metadata in one transaction: a unique index over the submission key makes
 the database refuse a second instance. A start interrupted after that transaction
-leaves an instance without workflow state, which ``start_once`` resumes on retry.
+leaves an instance without workflow state, which ``start_once`` resumes on retry. An
+instance that reached an error is only returned: retrying it stays a separate operation.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ SUBMISSION_KEY = "__m8f_submission_key"
 PAYLOAD_HASH = "__m8f_payload_hash"
 RESERVED_PREFIX = "__m8f_"
 INDEX = "uq_poc_submission_key"
+GUARD = "poc_submission_metadata_guard"
 MAX_LENGTH = 255
 
 
@@ -37,11 +39,23 @@ def create_index(admin_engine: sa.Engine) -> None:
             f"CREATE UNIQUE INDEX IF NOT EXISTS {INDEX} ON process_instance_metadata (m8f_tenant_id, value) "
             f"WHERE key = '{SUBMISSION_KEY}'"
         ))
+        # Completing a human task writes its form fields to this same table, so a field
+        # with a reserved name could otherwise replace the key and allow a second start.
+        # Deletes stay possible: they happen with the whole instance.
+        conn.execute(sa.text(
+            f"CREATE OR REPLACE FUNCTION {GUARD}() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'submission metadata is read-only'; END $$"
+        ))
+        conn.execute(sa.text(
+            f"CREATE TRIGGER {GUARD} BEFORE UPDATE ON process_instance_metadata FOR EACH ROW "
+            f"WHEN (OLD.key IN ('{SUBMISSION_KEY}', '{PAYLOAD_HASH}')) EXECUTE FUNCTION {GUARD}()"
+        ))
 
 
 def drop_index(admin_engine: sa.Engine) -> None:
     with admin_engine.begin() as conn:
         conn.execute(sa.text(f"DROP INDEX IF EXISTS {INDEX}"))
+        conn.execute(sa.text(f"DROP FUNCTION IF EXISTS {GUARD} CASCADE"))
 
 
 def encode(data: Mapping[str, Any]) -> dict[str, str]:
