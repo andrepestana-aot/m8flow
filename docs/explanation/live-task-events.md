@@ -16,7 +16,9 @@ as a spike. It is off by default, needs PostgreSQL, and its contract can change.
 The stream is served outside Flask, because a Flask response would hold one of
 its ten threads for as long as the stream is open. Each login check still runs
 through the normal Flask hooks and needs the same permission as
-`GET /v1.0/tasks`. The check is repeated about every 60 seconds.
+`GET /v1.0/tasks`. The check is repeated about every 60 seconds. A repeated check
+saves nothing, because it uses the cookies from when the stream was opened. If it
+saved, it would switch a user who has changed organization back to the old one.
 
 | Event | Data |
 |---|---|
@@ -66,13 +68,25 @@ Measured on a 4-core development container with PostgreSQL 16, one web process,
 
 These runs used m8flow's internal login tokens, not Keycloak tokens.
 
+The integration tests also pass on PostgreSQL 15.19, the version Compose uses.
+Sign-in was checked separately against Keycloak 26.8.2 with the repository's realm
+setup:
+
+- `submitter`, `reviewer`, `viewer`, and `editor` could open the stream.
+- `editor`, as a member of two organizations, received only the events of the
+  organization selected when the stream was opened.
+- A stream closed when its Keycloak token expired.
+- A role removed directly in Keycloak did not close the stream within 60 seconds.
+  `GET /v1.0/tasks` also kept working for that user.
+
 ### Findings to act on
 
 - **Shutdown.** Uvicorn waits for open streams forever. The launcher now passes
   `--timeout-graceful-shutdown 10` when the feature is enabled. Any deployment
   that starts Uvicorn another way needs the same option.
 - **Keycloak load.** With the membership cache off, each check makes three
-  Keycloak calls. By calculation, 500 streams checked every 60 seconds add about
+  Keycloak calls, plus one for each additional organization the user belongs to
+  (measured). By calculation, 500 streams checked every 60 seconds add about
   25 calls per second per web process. Set
   `M8FLOW_AUTH_MEMBERSHIP_CACHE_TTL_SECONDS`, which only helps across streams of
   the same user, or check less often.
@@ -83,5 +97,4 @@ These runs used m8flow's internal login tokens, not Keycloak tokens.
 ### Not yet tested
 
 - The EKS ingress, and each environment's real database connection
-- Sign-in with real Keycloak tokens, including users in several organizations
 - The designer, which doesn't use the stream yet

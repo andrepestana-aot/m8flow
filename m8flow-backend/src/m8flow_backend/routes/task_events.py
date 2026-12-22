@@ -15,6 +15,7 @@ import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 
 from flask import Flask, g
 from starlette.responses import JSONResponse, Response
@@ -63,8 +64,13 @@ def register_task_events_check(app: Flask) -> None:
         return "", 204
 
 
-def authorize(app: Flask, scope: dict) -> Subscriber | Response:
-    """The subscriber, or the error response Flask would have sent. Blocking."""
+def authorize(app: Flask, scope: dict, *, read_only: bool = False) -> Subscriber | Response:
+    """The subscriber, or the error response Flask would have sent. Blocking.
+
+    ``read_only`` discards what the login code writes. A re-check replays the cookies the
+    stream was opened with, and login stores their tenant on the user row: committing it
+    would switch a user who has since changed organization back to the old one.
+    """
     environ = EnvironBuilder(
         method="GET",
         path=PATH,
@@ -73,6 +79,8 @@ def authorize(app: Flask, scope: dict) -> Subscriber | Response:
     ).get_environ()
     with app.request_context(environ):
         response = app.full_dispatch_request()
+        if read_only:
+            g.m8flow_rollback_session = True
         if response.status_code == 204:
             return g.task_events_subscriber
         return Response(response.get_data(), response.status_code, media_type=response.mimetype)
@@ -137,7 +145,8 @@ class TaskEventsMiddleware:
                 client.close("token expired")
                 return
             if time.time() >= recheck_at:
-                if await run_blocking(self._pool, authorize, self.flask_app, scope) != subscriber:
+                recheck = partial(authorize, read_only=True)
+                if await run_blocking(self._pool, recheck, self.flask_app, scope) != subscriber:
                     client.close("access changed")
                     return
                 recheck_at = time.time() + self.settings.recheck_seconds

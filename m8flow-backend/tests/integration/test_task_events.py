@@ -347,6 +347,40 @@ def test_a_stream_ends_when_the_token_expires_or_access_is_removed(switched_on, 
         assert not kept.ended.is_set()
 
 
+def test_a_recheck_does_not_switch_the_active_organization_back(switched_on, monkeypatch, admin_engine):
+    from m8flow_backend.routes import task_events as stream_module
+
+    rechecks = []
+    authorize = stream_module.authorize
+
+    def counting(*args, **kwargs):
+        result = authorize(*args, **kwargs)
+        if kwargs.get("read_only"):
+            rechecks.append(result)
+        return result
+
+    monkeypatch.setattr(stream_module, "authorize", counting)
+    tenant_id, other = new_tenant_id("before"), new_tenant_id("after")
+    _, submitter = publish(tenant_id)
+    publish(other)
+    # A sign-in token names the user by subject, so the login code stores the active tenant.
+    headers = headers_for(submitter, tenant_id, sub=submitter.service_id, iss=submitter.service)
+    with serve(monkeypatch, stream_settings={"recheck_seconds": 1.0}) as base_url:
+        stream = open_stream(base_url, headers)
+        assert stream.status == 200
+        with admin_engine.begin() as conn:
+            conn.execute(
+                sa.text('UPDATE "user" SET realm_identifier = :t WHERE id = :u'), {"t": other, "u": submitter.id}
+            )
+        wait_until(lambda: len(rechecks) >= 2)
+        with admin_engine.begin() as conn:
+            active = conn.execute(
+                sa.text('SELECT realm_identifier FROM "user" WHERE id = :u'), {"u": submitter.id}
+            ).scalar_one()
+        assert active == other
+        assert not stream.ended.is_set()
+
+
 def test_a_lost_listener_closes_streams_and_recovers(switched_on, monkeypatch, admin_engine):
     tenant_id = new_tenant_id("lost")
     _, submitter = publish(tenant_id)
