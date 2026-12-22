@@ -70,6 +70,36 @@ database connection goes through a pooler that doesn't support `LISTEN`, the log
 says so and the endpoint answers 503. A notification that fails never fails the
 task change. It leaves a warning in the PostgreSQL log.
 
+## Monitor it
+
+When OpenTelemetry export is on, each web process sends these metrics. They have no
+tenant label, because one listener serves all tenants. The names are as they appear
+in Prometheus.
+
+| Metric | What it shows |
+|---|---|
+| `task_events_streams_open` | Open streams |
+| `task_events_streams_opened_total` | Streams accepted, including reconnections |
+| `task_events_streams_refused_total` | Streams refused, by `reason`: `denied` (login or permission), `limit`, `unavailable` (listener lost or switch off), `check_failed` (server error) |
+| `task_events_streams_closed_total` | Streams ended, by `reason`: for example `disconnected`, `token_expired`, `access_changed`, `not_reading`, `lost`, `off`, `stopped` |
+| `task_events_deliveries_total` | Writes of one or more events to a stream |
+| `task_events_delivery_duration_milliseconds` | Histogram. Time from receiving a database notification to writing it to a stream. It doesn't include the time from the commit to the notification, or the browser. |
+| `task_events_fallbacks_total` | Times clients were told to refresh everything, by `reason`: `too_many_changes`, `client_queue_full`, `lookup_failed` |
+| `task_events_listener_state` | 1 for the current `state`: `on`, `off`, or `lost` |
+| `task_events_listener_last_check_seconds` | Unix time when the database last answered the listener, checked about every 10 seconds |
+| `task_events_notify_queue_usage` | Used share of PostgreSQL's notification queue, from 0 to 1 |
+
+Watch the last one most closely. If the queue fills up, PostgreSQL fails the commits
+of task changes. Useful alert conditions:
+
+```promql
+max(task_events_notify_queue_usage) > 0.1
+max by (instance) (task_events_listener_state{state="lost"}) == 1
+time() - max by (instance) (task_events_listener_last_check_seconds) > 120
+```
+
+The repository doesn't include a dashboard or alert rules for these metrics yet.
+
 ## Spike results
 
 Measured on a 4-core development container with PostgreSQL 16, one web process,

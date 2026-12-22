@@ -3,7 +3,7 @@
 Experimental. Served on the ASGI edge because a Flask response would hold one of the
 WSGI adapter's ten threads for as long as the stream is open. Login, tenant and
 permission checks still run through the real Flask hooks: each check dispatches the
-request to the Flask route below in a worker thread.
+request to an internal Flask route in a worker thread.
 """
 
 from __future__ import annotations
@@ -17,18 +17,28 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 
-from flask import Flask, g
+from flask import Flask, g, request
 from starlette.responses import JSONResponse, Response
 from werkzeug.test import EnvironBuilder
 
 from m8flow_backend.auth import is_super_admin_request, require_current_user, require_tenant_id
 from m8flow_backend.authorization.decorators import require_permission
 from m8flow_backend.errors import ApiError
+from m8flow_backend.helpers.response_helper import handle_api_errors
 from m8flow_backend.human_task.task_events import TaskEventHub, run_blocking
+from m8flow_telemetry.metrics import (
+    record_task_event_delivery,
+    record_task_event_stream_closed,
+    record_task_event_stream_opened,
+    record_task_event_stream_refused,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 PATH = "/v1.0/m8flow/task-events"
+# Not PATH itself: api.yml owns that route, and Connexion handlers need a Connexion request.
+_CHECK_PATH = f"{PATH}/check"
+_INTERNAL = "m8flow.task_events_check"
 _HEADERS = [
     (b"content-type", b"text/event-stream; charset=utf-8"),
     (b"cache-control", b"no-store"),
@@ -51,11 +61,19 @@ class StreamSettings:
     auth_threads: int = 4
 
 
+@handle_api_errors
+def stream_task_events():
+    """The api.yml operation. Reached only while the feature is off; ``TaskEventsMiddleware`` answers otherwise."""
+    raise ApiError("task_events_disabled", "Live task events are not enabled; poll instead.", 404)
+
+
 def register_task_events_check(app: Flask) -> None:
-    @app.get(PATH)
+    @app.get(_CHECK_PATH)
     @require_permission(uri="/v1.0/tasks", forbidden_message="Not allowed to list tasks")
     def task_events_check():
         """Runs only for its checks; ``TaskEventsMiddleware`` serves the stream."""
+        if not request.environ.get(_INTERNAL):
+            raise ApiError("not_found", "Not found", 404)
         user = require_current_user()
         if is_super_admin_request():
             raise ApiError("task_events_unsupported", "Super-admins cannot subscribe to task events yet", 403)
@@ -78,9 +96,10 @@ def authorize(app: Flask, scope: dict, *, read_only: bool = False) -> Subscriber
     """
     environ = EnvironBuilder(
         method="GET",
-        path=PATH,
+        path=_CHECK_PATH,
         query_string=scope["query_string"].decode("latin-1"),
         headers=[(k.decode("latin-1"), v.decode("latin-1")) for k, v in scope["headers"]],
+        environ_base={_INTERNAL: True},
     ).get_environ()
     with app.request_context(environ):
         response = app.full_dispatch_request()
@@ -116,17 +135,22 @@ class TaskEventsMiddleware:
     async def _stream(self, scope, receive, send) -> None:
         # Checked first so that a reconnect storm costs no login work.
         if self.hub.state != "on" or not self.hub.has_room():
+            self._count_refusal()
             await _unavailable()(scope, receive, send)
             return
         subscriber = await run_blocking(self._pool, authorize, self.flask_app, scope)
         if isinstance(subscriber, Response):
+            denied = subscriber.status_code < 500
+            record_task_event_stream_refused("denied" if denied else "check_failed")
             await subscriber(scope, receive, send)
             return
         # The state can have changed while the check ran.
         client = self.hub.register(subscriber.tenant_id, subscriber.user_id) if self.hub.state == "on" else None
         if client is None:
+            self._count_refusal()
             await _unavailable()(scope, receive, send)
             return
+        record_task_event_stream_opened()
         watcher = asyncio.create_task(self._watch_disconnect(receive, client))
         try:
             await send({"type": "http.response.start", "status": 200, "headers": _HEADERS})
@@ -140,7 +164,12 @@ class TaskEventsMiddleware:
         finally:
             watcher.cancel()
             self.hub.unregister(client)
-            LOGGER.info("task_events.stream_closed reason=%s", client.closed)
+            reason = client.closed or "error"
+            record_task_event_stream_closed(reason.replace(" ", "_"))
+            LOGGER.info("task_events.stream_closed reason=%s", reason)
+
+    def _count_refusal(self) -> None:
+        record_task_event_stream_refused("unavailable" if self.hub.state != "on" else "limit")
 
     async def _run(self, scope, send, client, subscriber: Subscriber) -> None:
         # Spread out, so streams opened together are not re-checked together.
@@ -156,9 +185,11 @@ class TaskEventsMiddleware:
                     return
                 recheck_at = time.time() + self.settings.recheck_seconds
             deadline = min(recheck_at, subscriber.expires_at or recheck_at)
-            data = await client.next(min(self.settings.heartbeat_seconds, deadline - time.time()))
+            data, received_at = await client.next(min(self.settings.heartbeat_seconds, deadline - time.time()))
             if client.closed is None:
                 await self._write(send, data or b": keep-alive\n\n")
+                if received_at is not None:
+                    record_task_event_delivery((time.monotonic() - received_at) * 1000)
 
     async def _write(self, send, body: bytes, *, more: bool = True) -> None:
         async with asyncio.timeout(self.settings.send_timeout):

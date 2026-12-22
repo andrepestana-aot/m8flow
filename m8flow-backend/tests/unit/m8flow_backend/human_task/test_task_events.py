@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from m8flow_backend.human_task import task_events as events_module
 from m8flow_backend.human_task.task_events import Change, Recipients, Settings, TaskEventHub, invalidated
 from m8flow_backend.routes.task_events import StreamSettings, TaskEventsMiddleware
 
@@ -51,10 +52,10 @@ def test_repeated_changes_are_sent_once_and_only_to_their_tenant():
         mine, other = hub.register("acme", 1), hub.register("globex", 1)
         for _ in range(3):
             hub.receive(_note("acme", 7))
-        data = await mine.next(1)
+        data, _ = await mine.next(1)
         assert data.count(b"event:") == 1
         assert b'"task_id": 7, "process_instance_id": 1, "tenant_id": "acme"' in data
-        assert await other.next(0.05) == b""
+        assert await other.next(0.05) == (b"", None)
 
     _with_hub(scenario)
 
@@ -70,34 +71,50 @@ def test_a_steady_flow_cannot_postpone_delivery():
                 await asyncio.sleep(0.005)
 
         flow = asyncio.create_task(flood())
-        assert await client.next(2)
+        assert (await client.next(2))[0]
         assert time.monotonic() - started < 0.5
         flow.cancel()
 
     _with_hub(scenario, batch_seconds=0.05)
 
 
-def test_overflow_and_failed_lookups_tell_clients_to_refresh():
+def test_overflow_and_failed_lookups_tell_clients_to_refresh(monkeypatch):
+    reasons = []
+    monkeypatch.setattr(events_module, "record_task_event_fallback", reasons.append)
+
     async def too_many_changes(hub):
         client = hub.register("acme", 1)
         for task in range(5):
             hub.receive(_note("acme", task))
-        assert await client.next(1) == invalidated("acme")
+        assert (await client.next(1))[0] == invalidated("acme")
 
     async def slow_client(hub):
         client = hub.register("acme", 1)
         for task in range(5):
-            client.push(b"x")
-        assert await client.next(1) == invalidated("acme") + b"x"
+            client.push(b"x", time.monotonic())
+        assert (await client.next(1))[0] == invalidated("acme") + b"x"
 
     async def slow_lookup(hub):
         client = hub.register("acme", 1)
         hub.receive(_note("acme", 1))
-        assert await client.next(1) == invalidated("acme")
+        assert (await client.next(1))[0] == invalidated("acme")
 
     _with_hub(too_many_changes, pending_limit=3)
     _with_hub(slow_client, client_queue=3)
     _with_hub(slow_lookup, lookup=lambda *_: time.sleep(0.3), lookup_timeout=0.05)
+    assert reasons == ["too_many_changes", "client_queue_full", "lookup_failed"]
+
+
+def test_the_wait_is_measured_from_the_oldest_queued_event():
+    async def scenario(hub):
+        client = hub.register("acme", 1)
+        client.push(b"a", 10.0)
+        client.push(b"b", 20.0)
+        assert await client.next(1) == (b"ab", 10.0)
+        client.push(b"c", 30.0)
+        assert await client.next(1) == (b"c", 30.0)
+
+    _with_hub(scenario)
 
 
 def test_stream_limits_and_cleanup():

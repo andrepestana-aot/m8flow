@@ -1567,6 +1567,72 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /task-events:
+    get:
+      summary: Live task events (experimental)
+      description: >-
+        **Experimental:** this contract can change in any release. A
+        Server-Sent Events stream that says when the caller's tasks may have
+        changed. Events are hints: they can be repeated, reordered, or lost, so
+        fetch the real state from the task endpoints. The events are
+        `task.created`, `task.updated`, and `task.completed`, each with a
+        `TaskEvent` as its data, and `tasks.invalidated`, which has only
+        `tenant_id` and means refresh everything. The server sends a comment at
+        least every 20 seconds and closes the stream when the token expires or
+        access changes. Poll the task endpoints while there is no stream.
+        Needs the same permission as `GET /v1.0/tasks`. Super-admins cannot
+        subscribe yet.
+      operationId: m8flow_backend.routes.task_events.stream_task_events
+      tags:
+        - Task Review
+      responses:
+        "200":
+          description: The open stream. Each `data` line holds a `TaskEvent`.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                event: task.created
+                data: {"task_id": 42, "process_instance_id": 7, "tenant_id": "acme"}
+        "400":
+          description: No tenant is selected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized - user not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden - no permission, not a member of the selected tenant, or a super-admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Live task events are not enabled on this server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            Switched off, not connected to the database, or at a stream limit.
+            Poll, and retry after the time in `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds to wait before the next attempt
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /task-review/{work_item_id}:
     get:
       summary: Task Review — composite detail
@@ -6598,6 +6664,21 @@ components:
           nullable: true
         process_instance_id:
           type: integer
+
+    TaskEvent:
+      type: object
+      description: The JSON in the `data` line of an event from `GET /task-events`.
+      required: [tenant_id]
+      properties:
+        task_id:
+          type: integer
+          description: Not sent with `tasks.invalidated`.
+        process_instance_id:
+          type: integer
+          nullable: true
+          description: Null when the task no longer exists. Not sent with `tasks.invalidated`.
+        tenant_id:
+          type: string
 
     HomeMyTasksResponse:
       type: array

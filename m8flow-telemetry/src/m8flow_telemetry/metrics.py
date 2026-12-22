@@ -40,6 +40,17 @@ class DomainMetrics:
         self.nats_broker_consumer_stream_lag = None
         self.nats_broker_consumer_ack_lag = None
         self.nats_broker_consumer_redelivered = None
+        # Per web process, no tenant label: one listener and one set of limits serve all tenants.
+        self.task_event_streams_open = None
+        self.task_event_streams_opened = None
+        self.task_event_streams_refused = None
+        self.task_event_streams_closed = None
+        self.task_event_deliveries = None
+        self.task_event_delivery_duration = None
+        self.task_event_fallbacks = None
+        self.task_event_listener_state = None
+        self.task_event_listener_last_check = None
+        self.task_event_notify_queue_usage = None
 
     def _ensure_backend(self) -> None:
         if self._initialized or not is_telemetry_enabled():
@@ -154,6 +165,53 @@ class DomainMetrics:
         self.nats_broker_consumer_redelivered = meter.create_gauge(
             "nats.broker.consumer.redelivered",
             description="JetStream redelivered-message count, labeled by stream and consumer",
+        )
+
+    def _ensure_task_events(self) -> None:
+        if self.task_event_streams_open is not None or not is_telemetry_enabled():
+            return
+        meter = get_meter()
+        self.task_event_streams_open = meter.create_gauge(
+            "task_events.streams.open",
+            description="Open live task event streams",
+        )
+        self.task_event_streams_opened = meter.create_counter(
+            "task_events.streams.opened",
+            description="Streams accepted, reconnections included",
+        )
+        self.task_event_streams_refused = meter.create_counter(
+            "task_events.streams.refused",
+            description="Streams refused, labeled by reason",
+        )
+        self.task_event_streams_closed = meter.create_counter(
+            "task_events.streams.closed",
+            description="Streams that ended, labeled by reason",
+        )
+        self.task_event_deliveries = meter.create_counter(
+            "task_events.deliveries",
+            description="Writes of one or more events to a stream",
+        )
+        self.task_event_delivery_duration = meter.create_histogram(
+            "task_events.delivery.duration",
+            unit="ms",
+            description="From receiving a database notification to writing it to a stream",
+        )
+        self.task_event_fallbacks = meter.create_counter(
+            "task_events.fallbacks",
+            description="Times clients were told to refresh everything, labeled by reason",
+        )
+        self.task_event_listener_state = meter.create_gauge(
+            "task_events.listener.state",
+            description="1 for the listener's current state, 0 for the others",
+        )
+        self.task_event_listener_last_check = meter.create_gauge(
+            "task_events.listener.last_check",
+            unit="s",
+            description="Unix time when the database last answered the listener",
+        )
+        self.task_event_notify_queue_usage = meter.create_gauge(
+            "task_events.notify_queue.usage",
+            description="Used share of PostgreSQL's notification queue, 0 to 1; commits fail when it is full",
         )
 
 
@@ -311,3 +369,59 @@ def record_nats_broker_snapshot(streams: list[dict[str, Any]]) -> None:
             domain_metrics.nats_broker_consumer_redelivered.set(
                 consumer.get("redelivered") or 0, consumer_attrs
             )
+
+
+TASK_EVENT_LISTENER_STATES = ("on", "off", "lost")
+
+
+def set_task_event_streams_open(count: int) -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_streams_open is not None:
+        domain_metrics.task_event_streams_open.set(count, {})
+
+
+def record_task_event_stream_opened() -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_streams_opened is not None:
+        domain_metrics.task_event_streams_opened.add(1, {})
+
+
+def record_task_event_stream_refused(reason: str) -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_streams_refused is not None:
+        domain_metrics.task_event_streams_refused.add(1, {"reason": reason})
+
+
+def record_task_event_stream_closed(reason: str) -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_streams_closed is not None:
+        domain_metrics.task_event_streams_closed.add(1, {"reason": reason})
+
+
+def record_task_event_delivery(duration_ms: float) -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_deliveries is None:
+        return
+    domain_metrics.task_event_deliveries.add(1, {})
+    domain_metrics.task_event_delivery_duration.record(duration_ms, {})
+
+
+def record_task_event_fallback(reason: str) -> None:
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_fallbacks is not None:
+        domain_metrics.task_event_fallbacks.add(1, {"reason": reason})
+
+
+def record_task_event_listener(
+    state: str, *, last_check: float | None, queue_usage: float | None = None
+) -> None:
+    """Call it on every check, not only on changes: a gauge that isn't set again goes stale."""
+    domain_metrics._ensure_task_events()
+    if domain_metrics.task_event_listener_state is None:
+        return
+    for name in TASK_EVENT_LISTENER_STATES:
+        domain_metrics.task_event_listener_state.set(int(name == state), {"state": name})
+    if last_check is not None:
+        domain_metrics.task_event_listener_last_check.set(last_check, {})
+    if queue_usage is not None:
+        domain_metrics.task_event_notify_queue_usage.set(queue_usage, {})

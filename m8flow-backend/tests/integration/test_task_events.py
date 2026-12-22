@@ -425,8 +425,73 @@ def test_the_switch_closes_streams_and_reopens_without_a_restart(switched_on, mo
         assert open_stream(base_url, headers).status == 200
 
 
-def test_the_route_does_not_exist_unless_enabled(host_db, monkeypatch):
+@pytest.fixture
+def exported(monkeypatch):
+    """Reads what OpenTelemetry would export: {(name, reason or state): value, or count for a histogram}."""
+    from m8flow_telemetry import metrics as telemetry
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(telemetry, "domain_metrics", telemetry.DomainMetrics())
+    monkeypatch.setattr(telemetry, "is_telemetry_enabled", lambda: True)
+    monkeypatch.setattr(telemetry, "get_meter", lambda: provider.get_meter("test"))
+
+    def read() -> dict:
+        data = reader.get_metrics_data()
+        return {
+            (metric.name, point.attributes.get("reason") or point.attributes.get("state")): getattr(
+                point, "value", getattr(point, "count", None)
+            )
+            for resource in (data.resource_metrics if data else ())
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            for point in metric.data.data_points
+        }
+
+    yield read
+    provider.shutdown()
+
+
+def test_metrics_describe_streams_deliveries_and_the_listener(switched_on, monkeypatch, exported, admin_engine):
+    tenant_id = new_tenant_id("metrics")
+    _, submitter = publish(tenant_id)
+    headers = headers_for(submitter, tenant_id)
+    with serve(monkeypatch) as base_url:
+        stream = open_stream(base_url, headers)
+        start(tenant_id, submitter.id)
+        stream.wait_for("task.created")
+        assert open_stream(base_url, {}).status == 401
+        seen = exported()
+        assert seen["task_events.streams.open", None] == 1
+        assert seen["task_events.streams.opened", None] == 1
+        assert seen["task_events.streams.refused", "denied"] == 1
+        assert seen["task_events.deliveries", None] == seen["task_events.delivery.duration", None] >= 1
+        assert (seen["task_events.listener.state", "on"], seen["task_events.listener.state", "lost"]) == (1, 0)
+        assert abs(time.time() - seen["task_events.listener.last_check", None]) < 15
+        assert 0 <= seen["task_events.notify_queue.usage", None] < 1
+
+        set_switch(admin_engine, False)
+        assert stream.ended.wait(3)
+        assert Stream(base_url, headers).status == 503
+        wait_until(lambda: exported().get(("task_events.streams.closed", "off")) == 1)
+        assert exported()["task_events.streams.refused", "unavailable"] >= 1
+
+
+def test_the_internal_check_is_not_a_public_route(switched_on, monkeypatch):
+    tenant_id = new_tenant_id("internal")
+    _, submitter = publish(tenant_id)
+    with serve(monkeypatch) as base_url:
+        response = httpx.get(f"{base_url}{PATH}/check", headers=headers_for(submitter, tenant_id))
+        assert response.status_code == 404
+
+
+def test_the_stream_is_refused_unless_enabled(host_db, monkeypatch):
     from m8flow_backend.app import create_app
 
     monkeypatch.delenv("M8FLOW_TASK_EVENTS_ENABLED", raising=False)
-    assert create_app().test_client().get(PATH).status_code == 404
+    tenant_id = new_tenant_id("disabled")
+    _, submitter = publish(tenant_id)
+    response = create_app().test_client().get(PATH, headers=headers_for(submitter, tenant_id))
+    assert (response.status_code, response.json()["error_code"]) == (404, "task_events_disabled")

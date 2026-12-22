@@ -22,6 +22,13 @@ from m8flow_telemetry.metrics import (
     DomainMetrics,
     record_nats_broker_snapshot,
     record_nats_processing,
+    record_task_event_delivery,
+    record_task_event_fallback,
+    record_task_event_listener,
+    record_task_event_stream_closed,
+    record_task_event_stream_opened,
+    record_task_event_stream_refused,
+    set_task_event_streams_open,
     set_nats_consumer_redelivered,
 )
 
@@ -219,3 +226,38 @@ class TestSetNatsConsumerRedelivered:
 
     def test_is_a_no_op_when_telemetry_is_disabled(self, disabled_metrics):
         set_nats_consumer_redelivered(4)  # must not call get_meter() -- see fixture
+
+
+class TestTaskEvents:
+    @staticmethod
+    def _record_everything():
+        set_task_event_streams_open(3)
+        record_task_event_stream_opened()
+        record_task_event_stream_refused("limit")
+        record_task_event_stream_closed("token_expired")
+        record_task_event_delivery(12.5)
+        record_task_event_fallback("lookup_failed")
+        record_task_event_listener("lost", last_check=1_700_000_000.0, queue_usage=0.25)
+
+    def test_every_value_lands_on_its_instrument(self, fresh_metrics):
+        self._record_everything()
+        assert {name: i.calls for name, i in fresh_metrics.instruments.items()} == {
+            "task_events.streams.open": [(3, {})],
+            "task_events.streams.opened": [(1, {})],
+            "task_events.streams.refused": [(1, {"reason": "limit"})],
+            "task_events.streams.closed": [(1, {"reason": "token_expired"})],
+            "task_events.deliveries": [(1, {})],
+            "task_events.delivery.duration": [(12.5, {})],
+            "task_events.fallbacks": [(1, {"reason": "lookup_failed"})],
+            "task_events.listener.state": [(0, {"state": "on"}), (0, {"state": "off"}), (1, {"state": "lost"})],
+            "task_events.listener.last_check": [(1_700_000_000.0, {})],
+            "task_events.notify_queue.usage": [(0.25, {})],
+        }
+
+    def test_unknown_check_and_queue_values_are_not_reported(self, fresh_metrics):
+        record_task_event_listener("lost", last_check=None)
+        assert fresh_metrics.instruments["task_events.listener.last_check"].calls == []
+        assert fresh_metrics.instruments["task_events.notify_queue.usage"].calls == []
+
+    def test_noop_when_disabled(self, disabled_metrics):
+        self._record_everything()
