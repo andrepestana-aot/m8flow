@@ -17,12 +17,11 @@ import {
   type TaskReviewPagination,
   type TaskReviewSort,
 } from '@/lib/tasksApi';
+import { keepTaskListFresh } from '@/lib/taskEvents';
 
 const PER_PAGE = 20;
 /** Tasks created within this window get a "New" pill. */
 const NEW_TASK_WINDOW_SECONDS = 60 * 60;
-/** Silent refetch so new tasks surface without a page refresh. */
-const REFRESH_INTERVAL_MS = 30_000;
 
 function isNewTask(task: TaskReviewListItem): boolean {
   const createdAt = task.created_at ? Date.parse(task.created_at) : Number.NaN;
@@ -57,12 +56,7 @@ export default function TaskReviewInboxPage() {
     setLoading(true);
     setError(null);
 
-    // Ticks never overlap (a slow poll can't land after a newer one); param
-    // changes are already isolated by `cancelled`.
-    let inFlight = false;
-    const load = (background: boolean) => {
-      if (inFlight) return;
-      inFlight = true;
+    const stop = keepTaskListFresh((background) =>
       fetchTaskReviewList({ page, perPage: PER_PAGE, tenantId: scopedTenantId ?? undefined, sort })
         .then(({ results, pagination: pg }) => {
           if (!cancelled) {
@@ -80,19 +74,13 @@ export default function TaskReviewInboxPage() {
           }
         })
         .finally(() => {
-          inFlight = false;
           if (!cancelled) setLoading(false);
-        });
-    };
-
-    load(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') load(true);
-    }, REFRESH_INTERVAL_MS);
+        }),
+    );
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [scopedTenantId, page, sort]);
 

@@ -30,6 +30,21 @@ Events can be repeated, reordered, or lost. Clients must fetch the real state
 from the normal API, and poll when the stream is closed or answers 503.
 Super-admins and service accounts can't subscribe yet.
 
+## In the designer
+
+The task inbox and the "My tasks" list on Home use the stream
+(`m8flow-designer/src/lib/taskEvents.ts`). Each tab opens one stream and shares it.
+
+| Situation | What the lists do |
+|---|---|
+| Stream open | Refresh on an event, and every 5 minutes |
+| Stream closed, refused, or switched off | Poll every 30 seconds, and retry the stream |
+| Stream opened again | Refresh at once |
+| Tab hidden | Close the stream and stop polling. Refresh when the tab is shown. |
+| 403 or 404 from the endpoint | Poll until the page is loaded again |
+
+The task detail page doesn't use the stream yet.
+
 ## Turn it on or off
 
 Set `M8FLOW_TASK_EVENTS_ENABLED=true` on the backend and restart it. Then turn on
@@ -79,8 +94,27 @@ setup:
 - A role removed directly in Keycloak did not close the stream within 60 seconds.
   `GET /v1.0/tasks` also kept working for that user.
 
+### Time to the updated screen
+
+Measured in Chromium with a Keycloak sign-in, the production designer build behind
+its nginx configuration, and PostgreSQL 15.19. One user had the inbox and Home
+open while 30 workflows were started. This was a light load.
+
+| List | Median | 95th percentile | Slowest |
+|---|---|---|---|
+| Home, "My tasks" | 348 ms | 620 ms | 868 ms |
+| Inbox | 380 ms | 641 ms | 892 ms |
+
+- After the access token expired, the page renewed it and reopened the stream.
+- After the database listener was cut off, a new task appeared in 1.1 seconds.
+- With the switch off, a new task appeared at the next poll, within 30 seconds.
+
 ### Findings to act on
 
+- **Token renewal behind nginx.** Renewing a token failed with a 502, because the
+  response headers didn't fit nginx's default buffer. This affected every page, not
+  only live updates. The designer's nginx configuration now sets a larger buffer.
+  Another proxy in front of the backend might need the same.
 - **Shutdown.** Uvicorn waits for open streams forever. The launcher now passes
   `--timeout-graceful-shutdown 10` when the feature is enabled. Any deployment
   that starts Uvicorn another way needs the same option.
@@ -97,4 +131,4 @@ setup:
 ### Not yet tested
 
 - The EKS ingress, and each environment's real database connection
-- The designer, which doesn't use the stream yet
+- Time to the updated screen with hundreds of open streams

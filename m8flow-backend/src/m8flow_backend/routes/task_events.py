@@ -59,8 +59,13 @@ def register_task_events_check(app: Flask) -> None:
         user = require_current_user()
         if is_super_admin_request():
             raise ApiError("task_events_unsupported", "Super-admins cannot subscribe to task events yet", 403)
+        # The request hooks bound a tenant after checking membership. The cookie alone proves nothing.
+        verified_tenant_id = getattr(g, "m8flow_tenant_id", None)
+        tenant_id = require_tenant_id(user)
+        if tenant_id != verified_tenant_id:
+            raise ApiError("tenant_override_forbidden", "You do not belong to the selected tenant", 403)
         expires_at = (getattr(g, "decoded_token", None) or {}).get("exp")
-        g.task_events_subscriber = Subscriber(user.id, require_tenant_id(user), expires_at)
+        g.task_events_subscriber = Subscriber(user.id, tenant_id, expires_at)
         return "", 204
 
 

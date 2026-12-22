@@ -332,6 +332,17 @@ def test_the_stream_uses_the_real_login_and_permission_checks(switched_on, monke
             assert stream.status == tasks.status_code and stream.status in (400, 403)
 
 
+def test_a_changed_tenant_cookie_does_not_open_another_tenants_stream(switched_on, monkeypatch):
+    tenant_id, foreign = new_tenant_id("own"), new_tenant_id("foreign")
+    _, submitter = publish(tenant_id)
+    publish(foreign)
+    with serve(monkeypatch) as base_url:
+        # The token names the verified tenant, so the request hooks don't reject the cookie.
+        assert open_stream(base_url, headers_for(submitter, tenant_id, m8flow_tenant_id=tenant_id)).status == 200
+        forged = open_stream(base_url, headers_for(submitter, foreign, m8flow_tenant_id=tenant_id))
+        assert (forged.status, forged.error) == (403, "tenant_override_forbidden")
+
+
 def test_a_stream_ends_when_the_token_expires_or_access_is_removed(switched_on, monkeypatch, admin_engine):
     tenant_id = new_tenant_id("expiry")
     editor, submitter = publish(tenant_id)

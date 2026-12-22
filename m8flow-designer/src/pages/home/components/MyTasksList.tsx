@@ -6,6 +6,7 @@ import i18n from '@/i18n';
 import { fetchHomeMyTasks, type HomeMyTask } from '@/lib/api';
 import { Card } from '@/components/ui/card';
 import { formatRelativeTimeVerbose } from '@/lib/relativeTime';
+import { keepTaskListFresh } from '@/lib/taskEvents';
 
 export type MyTasksListProps = {
   tenantId?: string | null;
@@ -20,9 +21,6 @@ function taskTitle(task: HomeMyTask): string {
 function waitingOn(task: HomeMyTask): string {
   return task.lane_name?.trim() || '—';
 }
-
-/** Silent refetch so newly assigned tasks surface without a reload (matches the inbox). */
-const REFRESH_INTERVAL_MS = 30_000;
 
 /**
  * Home "My tasks" list — title, "tenant · waiting on lane", verbose relative
@@ -44,12 +42,9 @@ export function MyTasksList({ tenantId = null, tasks: tasksOverride }: MyTasksLi
     }
 
     let cancelled = false;
-    let inFlight = false;
     setLoading(true);
     setError(null);
-    const load = (background: boolean) => {
-      if (inFlight) return;
-      inFlight = true;
+    const stop = keepTaskListFresh((background) =>
       fetchHomeMyTasks(tenantId)
         .then((payload) => {
           if (!cancelled) {
@@ -65,21 +60,15 @@ export function MyTasksList({ tenantId = null, tasks: tasksOverride }: MyTasksLi
           }
         })
         .finally(() => {
-          inFlight = false;
           if (!cancelled) {
             setLoading(false);
           }
-        });
-    };
-
-    load(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') load(true);
-    }, REFRESH_INTERVAL_MS);
+        }),
+    );
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [tenantId, tasksOverride]);
 

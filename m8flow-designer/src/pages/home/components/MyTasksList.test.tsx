@@ -2,7 +2,12 @@ import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/api', () => ({ fetchHomeMyTasks: vi.fn() }));
+// No live stream here, so the list falls back to polling.
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  fetchHomeMyTasks: vi.fn(),
+  apiFetch: () => Promise.reject(new Error('no stream')),
+}));
 
 import { fetchHomeMyTasks } from '@/lib/api';
 import { MyTasksList } from './MyTasksList';

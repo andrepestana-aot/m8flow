@@ -3,6 +3,11 @@ import { MemoryRouter, Outlet, Route, Routes, useParams } from 'react-router-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/tasksApi', () => ({ fetchTaskReviewList: vi.fn() }));
+// No live stream here, so the inbox falls back to polling.
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  apiFetch: () => Promise.reject(new Error('no stream')),
+}));
 
 import { fetchTaskReviewList, type TaskReviewListResponse } from '@/lib/tasksApi';
 import type { SessionFixtureContext } from '@/components/session/testSupport';
