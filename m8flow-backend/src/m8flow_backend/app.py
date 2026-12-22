@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from connexion import FlaskApp
@@ -13,8 +14,13 @@ from starlette.middleware.cors import CORSMiddleware
 
 from m8flow_backend.authorization import install_default_policy
 from m8flow_backend.auth import install_auth_middleware
-from m8flow_backend.config import nats_enabled, nats_trigger_signing_salt
-from m8flow_backend.db import attach_host_timestamp_listeners, create_all, get_session_factory
+from m8flow_backend.config import (
+    nats_enabled,
+    nats_trigger_signing_salt,
+    task_events_enabled,
+    task_events_settings,
+)
+from m8flow_backend.db import attach_host_timestamp_listeners, create_all, get_engine, get_session_factory
 from m8flow_backend.observability.request_context import install_request_id_middleware
 from m8flow_backend.secrets import install_registry_at_boot
 from m8flow_backend.connectors.proxy_auth import install_connector_proxy_client_auth
@@ -76,6 +82,32 @@ def _cors_origins() -> list[str]:
     return origins
 
 
+def _create_task_event_hub():
+    """The live task event hub, or None when the feature is off or unsupported."""
+    if not task_events_enabled():
+        return None
+    url = get_engine().url
+    if url.get_backend_name() != "postgresql":
+        LOGGER.warning("M8FLOW_TASK_EVENTS_ENABLED is ignored: live task events need PostgreSQL.")
+        return None
+    from m8flow_backend.human_task.task_events import Settings, TaskEventHub
+
+    dsn = url.set(drivername="postgresql").render_as_string(hide_password=False)
+    return TaskEventHub(dsn, Settings(**task_events_settings()))
+
+
+def _lifespan(hub):
+    @asynccontextmanager
+    async def lifespan(_app):
+        await hub.start()
+        try:
+            yield
+        finally:
+            await hub.stop()
+
+    return lifespan
+
+
 def create_app() -> FlaskApp:
     install_process_level_error_guards()
     apply_m8flow_env_mapping()
@@ -93,7 +125,8 @@ def create_app() -> FlaskApp:
     # the Connexion router. CORS is Starlette middleware on the ASGI edge so
     # preflight OPTIONS and Connexion-layer errors still get Access-Control-*.
     # The served object is the FlaskApp (ASGI).
-    connexion_app = FlaskApp(__name__)
+    task_event_hub = _create_task_event_hub()
+    connexion_app = FlaskApp(__name__, lifespan=_lifespan(task_event_hub) if task_event_hub else None)
     app = connexion_app.app
     session_secret = (os.environ.get("FLASK_SESSION_SECRET_KEY") or "").strip()
     if not session_secret:
@@ -234,6 +267,17 @@ def create_app() -> FlaskApp:
     # Render Connexion's ASGI-layer problem responses in the app's {error_code,
     # message} shape (the Flask handlers only see errors raised inside Flask).
     register_connexion_error_handlers(connexion_app)
+
+    if task_event_hub is not None:
+        from m8flow_backend.routes.task_events import TaskEventsMiddleware, register_task_events_check
+
+        register_task_events_check(app)
+        connexion_app.add_middleware(
+            TaskEventsMiddleware,
+            position=MiddlewarePosition.BEFORE_SWAGGER,
+            flask_app=app,
+            hub=task_event_hub,
+        )
 
     # CORS wraps ExceptionMiddleware (BEFORE_EXCEPTION) so preflight is answered
     # before routing and Connexion/Flask error responses still carry Access-Control-*.

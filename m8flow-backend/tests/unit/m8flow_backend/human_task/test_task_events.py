@@ -1,0 +1,126 @@
+"""Hub behaviour that needs no database: limits, overflow, slow lookups and slow clients."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+
+from m8flow_backend.human_task.task_events import Change, Recipients, Settings, TaskEventHub, invalidated
+from m8flow_backend.routes.task_events import StreamSettings, TaskEventsMiddleware
+
+
+def _note(tenant: str, task: int, kind: str = "updated") -> str:
+    return json.dumps({"kind": kind, "tenant": tenant, "task": task, "instance": 1})
+
+
+def _everyone(user_id: int):
+    def lookup(tenant_id, task_ids, instance_ids):
+        return Recipients({task: (1, {user_id}) for task in task_ids}, {i: {user_id} for i in instance_ids})
+
+    return lookup
+
+
+def _with_hub(scenario, lookup=_everyone(1), **settings) -> None:
+    async def run():
+        hub = TaskEventHub("", Settings(**{"batch_seconds": 0.01, **settings}), lookup=lookup)
+        hub._set_state("on")
+        distributor = asyncio.create_task(hub._distribute())
+        try:
+            await scenario(hub)
+        finally:
+            distributor.cancel()
+            hub._pool.shutdown(wait=False)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["", "null", "[]", "{", '{"kind": "nope", "tenant": "a"}', '{"kind": "updated", "tenant": 1}',
+     '{"kind": "updated", "tenant": "a", "task": "1; DROP"}', '{"kind": "updated", "tenant": "a", "task": true}'],
+)
+def test_unusable_notifications_are_ignored(payload):
+    assert Change.parse(payload) is None
+
+
+def test_repeated_changes_are_sent_once_and_only_to_their_tenant():
+    async def scenario(hub):
+        mine, other = hub.register("acme", 1), hub.register("globex", 1)
+        for _ in range(3):
+            hub.receive(_note("acme", 7))
+        data = await mine.next(1)
+        assert data.count(b"event:") == 1
+        assert b'"task_id": 7, "process_instance_id": 1, "tenant_id": "acme"' in data
+        assert await other.next(0.05) == b""
+
+    _with_hub(scenario)
+
+
+def test_a_steady_flow_cannot_postpone_delivery():
+    async def scenario(hub):
+        client = hub.register("acme", 1)
+        started = time.monotonic()
+
+        async def flood():
+            for task in range(1000):
+                hub.receive(_note("acme", task))
+                await asyncio.sleep(0.005)
+
+        flow = asyncio.create_task(flood())
+        assert await client.next(2)
+        assert time.monotonic() - started < 0.5
+        flow.cancel()
+
+    _with_hub(scenario, batch_seconds=0.05)
+
+
+def test_overflow_and_failed_lookups_tell_clients_to_refresh():
+    async def too_many_changes(hub):
+        client = hub.register("acme", 1)
+        for task in range(5):
+            hub.receive(_note("acme", task))
+        assert await client.next(1) == invalidated("acme")
+
+    async def slow_client(hub):
+        client = hub.register("acme", 1)
+        for task in range(5):
+            client.push(b"x")
+        assert await client.next(1) == invalidated("acme") + b"x"
+
+    async def slow_lookup(hub):
+        client = hub.register("acme", 1)
+        hub.receive(_note("acme", 1))
+        assert await client.next(1) == invalidated("acme")
+
+    _with_hub(too_many_changes, pending_limit=3)
+    _with_hub(slow_client, client_queue=3)
+    _with_hub(slow_lookup, lookup=lambda *_: time.sleep(0.3), lookup_timeout=0.05)
+
+
+def test_stream_limits_and_cleanup():
+    async def scenario(hub):
+        first, second = hub.register("acme", 1), hub.register("acme", 1)
+        assert hub.register("acme", 1) is None  # per user
+        third = hub.register("acme", 2)
+        assert hub.register("globex", 3) is None  # per process
+        for client in (first, second, third):
+            hub.unregister(client)
+        assert (hub.streams, hub._clients) == (0, {})
+
+    _with_hub(scenario, max_streams=3, max_streams_per_user=2)
+
+
+def test_a_client_that_stops_reading_is_dropped():
+    async def scenario(hub):
+        middleware = TaskEventsMiddleware(None, flask_app=None, hub=hub, settings=StreamSettings(send_timeout=0.05))
+
+        async def blocked_send(_message):
+            await asyncio.Event().wait()
+
+        with pytest.raises(TimeoutError):
+            await middleware._write(blocked_send, b"data")
+
+    _with_hub(scenario)

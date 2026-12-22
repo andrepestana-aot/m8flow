@@ -61,6 +61,8 @@ Background on how m8flow works and why it's built that way.
   realms, tenants, sign-in, row-level security, and roles.
 - [About process execution](explanation/process-execution.md): model status,
   templates, human tasks, timers, and service tasks.
+- [About live task events](explanation/live-task-events.md): the experimental
+  stream that tells clients when a task list changes.
 
 ### Reference
 

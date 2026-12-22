@@ -84,6 +84,18 @@ every value in the following table:
 | `M8FLOW_BACKEND_CELERY_CONTROL_ENABLED` | Follows `M8FLOW_BACKEND_CELERY_MONITORING_ENABLED` | Allows the **Celery** page's control actions, such as revoke, rate limits, and pool resizing. `false` makes the page read-only. |
 | `M8FLOW_BACKEND_CELERY_WORKER_STATE_DB` | Unset. Compose sets `/var/lib/m8flow/celery/worker.state` on the `celery_worker_state` volume. | File where a worker saves revoked task IDs when it stops, so a restart doesn't run a revoked task. Two workers must never share a file. With more than one worker, put `%h` in the path, such as `/var/lib/m8flow/celery/%h.state`: Celery replaces it with each worker's host name. Give each worker a stable host name, such as a Kubernetes StatefulSet pod name, so its file survives a restart. Celery still drops a revoke after 3 hours by default. |
 
+## Live task events (experimental)
+
+PostgreSQL only. The event contract can still change. See
+[Live task events](../explanation/live-task-events.md).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `M8FLOW_TASK_EVENTS_ENABLED` | `false` | Adds `GET /v1.0/m8flow/task-events`. Each web process then holds one extra database connection. The feature also needs its database switch turned on. |
+| `M8FLOW_TASK_EVENTS_BATCH_MS` | `250` | Longest time the server groups changes before sending them |
+| `M8FLOW_TASK_EVENTS_MAX_STREAMS` | `500` | Open streams allowed per web process. Further clients get a 503 and should poll. |
+| `M8FLOW_TASK_EVENTS_MAX_STREAMS_PER_USER` | `10` | Open streams allowed per user and tenant in each web process |
+
 ## Connectors and secrets
 
 | Variable | Default | Meaning |

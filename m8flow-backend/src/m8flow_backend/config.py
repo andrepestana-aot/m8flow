@@ -36,6 +36,8 @@ __all__ = [
     "redirect_uri_backend_host_and_path",
     "redirect_uri_frontend_host",
     "smtp_settings",
+    "task_events_enabled",
+    "task_events_settings",
     "vault_addr",
     "vault_approle_mount_point",
     "vault_enabled",
@@ -271,6 +273,23 @@ def celery_control_enabled() -> bool:
     celery_monitoring_enabled() unless overridden."""
     raw = _get("M8FLOW_BACKEND_CELERY_CONTROL_ENABLED")
     return celery_monitoring_enabled() if raw is None else _env_truthy(raw)
+
+
+def task_events_enabled() -> bool:
+    """Experimental live task events (``GET /v1.0/m8flow/task-events``). PostgreSQL only.
+
+    Off by default. When on, each web process holds one listener connection, and the
+    ``m8flow_task_event_switch`` table turns the stream and its triggers on or off.
+    """
+    return _env_truthy(_get("M8FLOW_TASK_EVENTS_ENABLED"))
+
+
+def task_events_settings() -> dict[str, float | int]:
+    return {
+        "batch_seconds": int(_get("M8FLOW_TASK_EVENTS_BATCH_MS", "250") or 250) / 1000,
+        "max_streams": int(_get("M8FLOW_TASK_EVENTS_MAX_STREAMS", "500") or 500),
+        "max_streams_per_user": int(_get("M8FLOW_TASK_EVENTS_MAX_STREAMS_PER_USER", "10") or 10),
+    }
 
 
 def nats_message_inspection_enabled() -> bool:

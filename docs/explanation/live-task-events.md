@@ -1,0 +1,87 @@
+# About live task events (experimental)
+
+Live task events tell a client that a user's task list may have changed, so it
+can refresh without waiting for its next poll. This is the first version, built
+as a spike. It is off by default, needs PostgreSQL, and its contract can change.
+
+## How it works
+
+1. Triggers on `work_item`, `work_item_user`, and `process_instance` call
+   `pg_notify`. PostgreSQL sends the message only if the change commits.
+2. Each web process holds one `LISTEN` connection. It groups changes for up to
+   250 ms, then looks up the candidates for each tenant in its own transaction.
+3. `GET /v1.0/m8flow/task-events` streams the events to those candidates as
+   Server-Sent Events.
+
+The stream is served outside Flask, because a Flask response would hold one of
+its ten threads for as long as the stream is open. Each login check still runs
+through the normal Flask hooks and needs the same permission as
+`GET /v1.0/tasks`. The check is repeated about every 60 seconds.
+
+| Event | Data |
+|---|---|
+| `task.created`, `task.updated`, `task.completed` | `task_id`, `process_instance_id`, `tenant_id` |
+| `tasks.invalidated` | `tenant_id`. Refresh everything for that tenant. |
+
+`process_instance_id` can be `null` if the task was deleted in the meantime.
+Events can be repeated, reordered, or lost. Clients must fetch the real state
+from the normal API, and poll when the stream is closed or answers 503.
+Super-admins and service accounts can't subscribe yet.
+
+## Turn it on or off
+
+Set `M8FLOW_TASK_EVENTS_ENABLED=true` on the backend and restart it. Then turn on
+the switch in the database:
+
+```sql
+UPDATE m8flow_task_event_switch
+   SET enabled = true, changed_by = 'your name', changed_at = now();
+```
+
+Set `enabled = false` to stop both the triggers and the streams. Triggers follow
+from the next change, and web processes within about 10 seconds. No restart or
+migration is needed.
+
+The backend logs `task_events.state` when it gains or loses the listener. If the
+database connection goes through a pooler that doesn't support `LISTEN`, the log
+says so and the endpoint answers 503. A notification that fails never fails the
+task change. It leaves a warning in the PostgreSQL log.
+
+## Spike results
+
+Measured on a 4-core development container with PostgreSQL 16, one web process,
+10 tenants, 100 users, and about 10 task changes per second from another process.
+
+| Measure | No streams | 500 streams |
+|---|---|---|
+| `GET /v1.0/tasks`, 95th percentile | 32.5 ms | 33.6 ms |
+| Backend CPU | 34% of one core | 36% of one core |
+| Backend memory | 160 MB | 169 MB |
+
+- Commit to client: 164 ms median, 267 ms at the 95th percentile.
+- 580 deliveries expected, none missing, and none to the wrong tenant or user.
+- 500 streams opened at once in 5.7 seconds.
+- Through nginx with the designer's configuration, a quiet stream stayed open
+  past nginx's 60-second timeout, and events arrived without buffering.
+
+These runs used m8flow's internal login tokens, not Keycloak tokens.
+
+### Findings to act on
+
+- **Shutdown.** Uvicorn waits for open streams forever. The launcher now passes
+  `--timeout-graceful-shutdown 10` when the feature is enabled. Any deployment
+  that starts Uvicorn another way needs the same option.
+- **Keycloak load.** With the membership cache off, each check makes three
+  Keycloak calls. By calculation, 500 streams checked every 60 seconds add about
+  25 calls per second per web process. Set
+  `M8FLOW_AUTH_MEMBERSHIP_CACHE_TTL_SECONDS`, which only helps across streams of
+  the same user, or check less often.
+- **Who can change the switch.** The Compose setup uses one database role for
+  migrations and for the app. That role owns the switch table, so the app could
+  change it. A read-only switch needs separate roles.
+
+### Not yet tested
+
+- The EKS ingress, and each environment's real database connection
+- Sign-in with real Keycloak tokens, including users in several organizations
+- The designer, which doesn't use the stream yet

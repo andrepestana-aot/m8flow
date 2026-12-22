@@ -233,6 +233,11 @@ if [[ -f "$env_file" ]] && ! is_running_in_container; then
   uvicorn_args+=(--env-file "$env_file")
 fi
 [[ -n "${UVICORN_LOG_LEVEL:-}" ]] && uvicorn_args+=(--log-level "$UVICORN_LOG_LEVEL")
+# Open event streams never finish on their own, so without a limit Uvicorn would wait for
+# them until it is killed. Keep this below the orchestrator's own grace period (30s on Kubernetes).
+case "$(printf '%s' "${M8FLOW_TASK_EVENTS_ENABLED:-}" | tr '[:upper:]' '[:lower:]')" in
+  true|1|yes|on) uvicorn_args+=(--timeout-graceful-shutdown 10) ;;
+esac
 if [[ "$reload_mode" == "true" ]]; then
   uvicorn_args+=(--reload)
   uvicorn_args+=(--reload-dir "$repo_root/m8flow-backend/src")
