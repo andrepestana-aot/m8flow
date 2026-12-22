@@ -28,6 +28,9 @@
     "unknownSubmitter": "Tuntematon",
     "taskForm": "Tehtävälomake",
     "instanceSuspended": "Tämä prosessi-instanssi on jäädytetty. Jatka sitä ennen lähettämistä.",
+    "closedCompleted": "Tämä tehtävä on jo valmis. Syöttämiäsi tietoja ei lähetetty.",
+    "closedTerminated": "Prosessi lopetettiin. Syöttämiäsi tietoja ei lähetetty.",
+    "closedUnavailable": "Tämä tehtävä ei ole enää saatavilla. Syöttämiäsi tietoja ei lähetetty.",
     "submit": "Lähetä",
     "status": {
       "ready": "Odottaa tarkistustasi",

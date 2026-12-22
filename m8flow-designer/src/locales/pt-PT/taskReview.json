@@ -28,6 +28,9 @@
     "unknownSubmitter": "Desconhecido",
     "taskForm": "Formulário da tarefa",
     "instanceSuspended": "Esta instância de processo está suspensa. Retome-a antes de submeter.",
+    "closedCompleted": "Esta tarefa já foi concluída. Os seus dados não foram submetidos.",
+    "closedTerminated": "O processo foi terminado. Os seus dados não foram submetidos.",
+    "closedUnavailable": "Esta tarefa já não está disponível. Os seus dados não foram submetidos.",
     "submit": "Submeter",
     "status": {
       "ready": "A aguardar a sua revisão",

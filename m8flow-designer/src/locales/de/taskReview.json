@@ -28,6 +28,9 @@
     "unknownSubmitter": "Unbekannt",
     "taskForm": "Aufgabenformular",
     "instanceSuspended": "Diese Prozessinstanz ist angehalten. Setzen Sie sie fort, bevor Sie absenden.",
+    "closedCompleted": "Diese Aufgabe ist bereits abgeschlossen. Ihre Eingaben wurden nicht abgesendet.",
+    "closedTerminated": "Der Prozess wurde beendet. Ihre Eingaben wurden nicht abgesendet.",
+    "closedUnavailable": "Diese Aufgabe ist nicht mehr verfügbar. Ihre Eingaben wurden nicht abgesendet.",
     "submit": "Absenden",
     "status": {
       "ready": "Wartet auf Ihre Prüfung",

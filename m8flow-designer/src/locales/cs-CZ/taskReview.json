@@ -28,6 +28,9 @@
     "unknownSubmitter": "Neznámý",
     "taskForm": "Formulář úlohy",
     "instanceSuspended": "Tato instance procesu je pozastavena. Před odesláním ji obnovte.",
+    "closedCompleted": "Tato úloha je již dokončena. Vaše údaje nebyly odeslány.",
+    "closedTerminated": "Proces byl ukončen. Vaše údaje nebyly odeslány.",
+    "closedUnavailable": "Tato úloha již není dostupná. Vaše údaje nebyly odeslány.",
     "submit": "Odeslat",
     "status": {
       "ready": "Čeká na vaši kontrolu",

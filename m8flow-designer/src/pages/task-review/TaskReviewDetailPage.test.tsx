@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,15 @@ vi.mock('@/lib/tasksApi', () => ({
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { fetchTaskReviewDetail, submitTaskReview, type TaskReviewDetail } from '@/lib/tasksApi';
+// The stream and its timing have their own tests; here the page only gets told to refresh.
+const live = vi.hoisted(() => ({ refresh: async () => {}, stop: vi.fn() }));
+vi.mock('@/lib/taskEvents', () => ({
+  keepTasksFresh: (load: (background: boolean) => Promise<void>) => {
+    live.refresh = () => load(true);
+    void load(false);
+    return live.stop;
+  },
+}));
 import TaskReviewDetailPage from './TaskReviewDetailPage';
 
 const mockFetch = fetchTaskReviewDetail as unknown as ReturnType<typeof vi.fn>;
@@ -433,6 +442,87 @@ describe('TaskReviewDetailPage', () => {
     expect(screen.getByText('started the process')).toBeInTheDocument();
     expect(screen.getByText('became ready for review')).toBeInTheDocument();
     expect(screen.getByText('System')).toBeInTheDocument();
+  });
+
+  describe('while the page is open', () => {
+    const TYPED = 'Deep focus work needed at home.';
+    async function openAndType() {
+      mockFetch.mockResolvedValueOnce(mockDetail());
+      renderDetail();
+      const reason = await screen.findByLabelText(/Reason for WFH/i);
+      fireEvent.change(reason, { target: { value: TYPED } });
+    }
+    const refresh = () => act(() => live.refresh());
+    const closed = (status: string) => {
+      const base = mockDetail();
+      return mockDetail({ task: { ...base.task, status, completed: true } });
+    };
+    const expectLocked = (message: string) => {
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      expect(screen.getByLabelText(/Reason for WFH/i)).toHaveValue(TYPED);
+    };
+
+    it.each([
+      ['COMPLETED', 'This task is already completed. Your input was not submitted.'],
+      ['TERMINATED', 'The process was terminated. Your input was not submitted.'],
+      ['ERROR', 'This task is no longer available. Your input was not submitted.'],
+    ])('locks the form and keeps the input when the task becomes %s', async (status, message) => {
+      await openAndType();
+      mockFetch.mockResolvedValueOnce(closed(status));
+      await refresh();
+      expectLocked(message);
+    });
+
+    it('locks the form when the task is gone', async () => {
+      await openAndType();
+      mockFetch.mockRejectedValueOnce(new ApiError('/x', 404));
+      await refresh();
+      expectLocked('This task is no longer available. Your input was not submitted.');
+    });
+
+    it('pauses for a suspended process and continues when it resumes', async () => {
+      await openAndType();
+      const base = mockDetail();
+      mockFetch.mockResolvedValueOnce(mockDetail({ instance: { ...base.instance, status: 'suspended' } }));
+      await refresh();
+      expectLocked('This process instance is suspended. Resume it before submitting.');
+      // New form values from the server must not replace what the user typed.
+      mockFetch.mockResolvedValueOnce(mockDetail({ form: { ...base.form, values: { reason: 'from the server' } } }));
+      await refresh();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+      expect(screen.getByLabelText(/Reason for WFH/i)).toHaveValue(TYPED);
+    });
+
+    it('keeps the page as it is when a refresh fails', async () => {
+      await openAndType();
+      mockFetch.mockRejectedValueOnce(new NetworkError());
+      await refresh();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+    });
+
+    it("does not report the user's own submit as someone else's", async () => {
+      await openAndType();
+      fireEvent.change(screen.getByLabelText(/WFH Date/i), { target: { value: '2026-09-01' } });
+      let finish: (value: unknown) => void = () => {};
+      mockSubmit.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+      mockFetch.mockResolvedValueOnce(closed('COMPLETED'));
+      await refresh();
+      expect(screen.queryByText(/Your input was not submitted/)).not.toBeInTheDocument();
+      await act(async () => finish({ process_instance_id: 210 }));
+      expect(await screen.findByText('INBOX MARKER')).toBeInTheDocument();
+      expect(live.stop).toHaveBeenCalled();
+    });
+
+    it('shows no notice for a task that was already completed when opened', async () => {
+      mockFetch.mockResolvedValue(closed('COMPLETED'));
+      renderDetail();
+      await screen.findByRole('heading', { name: 'Work From Home Request' });
+      await refresh();
+      expect(screen.queryByText(/Your input was not submitted/)).not.toBeInTheDocument();
+    });
   });
 
   it('shows a loading state before data resolves', () => {

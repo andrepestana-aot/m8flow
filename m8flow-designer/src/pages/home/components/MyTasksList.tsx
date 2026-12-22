@@ -6,7 +6,7 @@ import i18n from '@/i18n';
 import { fetchHomeMyTasks, type HomeMyTask } from '@/lib/api';
 import { Card } from '@/components/ui/card';
 import { formatRelativeTimeVerbose } from '@/lib/relativeTime';
-import { keepTaskListFresh } from '@/lib/taskEvents';
+import { keepTasksFresh } from '@/lib/taskEvents';
 
 export type MyTasksListProps = {
   tenantId?: string | null;
@@ -44,7 +44,7 @@ export function MyTasksList({ tenantId = null, tasks: tasksOverride }: MyTasksLi
     let cancelled = false;
     setLoading(true);
     setError(null);
-    const stop = keepTaskListFresh((background) =>
+    const stop = keepTasksFresh((background) =>
       fetchHomeMyTasks(tenantId)
         .then((payload) => {
           if (!cancelled) {

@@ -28,6 +28,9 @@
     "unknownSubmitter": "未知",
     "taskForm": "任务表单",
     "instanceSuspended": "此流程实例已挂起。请先恢复再提交。",
+    "closedCompleted": "此任务已完成。您填写的内容未提交。",
+    "closedTerminated": "流程已终止。您填写的内容未提交。",
+    "closedUnavailable": "此任务不再可用。您填写的内容未提交。",
     "submit": "提交",
     "status": {
       "ready": "等待您审核",

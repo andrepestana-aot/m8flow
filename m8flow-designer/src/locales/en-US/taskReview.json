@@ -28,6 +28,9 @@
     "unknownSubmitter": "Unknown",
     "taskForm": "Task Form",
     "instanceSuspended": "This process instance is suspended. Resume it before submitting.",
+    "closedCompleted": "This task is already completed. Your input was not submitted.",
+    "closedTerminated": "The process was terminated. Your input was not submitted.",
+    "closedUnavailable": "This task is no longer available. Your input was not submitted.",
     "submit": "Submit",
     "status": {
       "ready": "Awaiting your review",

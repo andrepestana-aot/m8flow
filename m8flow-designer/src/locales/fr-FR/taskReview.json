@@ -28,6 +28,9 @@
     "unknownSubmitter": "Inconnu",
     "taskForm": "Formulaire de la tâche",
     "instanceSuspended": "Cette instance de processus est suspendue. Reprenez-la avant de soumettre.",
+    "closedCompleted": "Cette tâche est déjà terminée. Votre saisie n’a pas été soumise.",
+    "closedTerminated": "Le processus a été arrêté. Votre saisie n’a pas été soumise.",
+    "closedUnavailable": "Cette tâche n’est plus disponible. Votre saisie n’a pas été soumise.",
     "submit": "Soumettre",
     "status": {
       "ready": "En attente de votre revue",

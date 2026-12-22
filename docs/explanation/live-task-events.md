@@ -32,10 +32,10 @@ Super-admins and service accounts can't subscribe yet.
 
 ## In the designer
 
-The task inbox and the "My tasks" list on Home use the stream
+The task inbox, the "My tasks" list on Home, and the task detail page use the stream
 (`m8flow-designer/src/lib/taskEvents.ts`). Each tab opens one stream and shares it.
 
-| Situation | What the lists do |
+| Situation | What the page does |
 |---|---|
 | Stream open | Refresh on an event, and every 5 minutes |
 | Stream closed, refused, or switched off | Poll every 30 seconds, and retry the stream |
@@ -43,7 +43,13 @@ The task inbox and the "My tasks" list on Home use the stream
 | Tab hidden | Close the stream and stop polling. Refresh when the tab is shown. |
 | 403 or 404 from the endpoint | Poll until the page is loaded again |
 
-The task detail page doesn't use the stream yet.
+`tasks.invalidated` goes to everyone in the tenant, so each tab waits a random time
+of up to 1 second before it refreshes.
+
+The task detail page never replaces the form or what the user typed. It refreshes
+the status, approval chain, and activity around it. If someone else completes the
+task, or the process is suspended, terminated, or deleted, the page says so and
+turns off **Submit**. After a suspended process resumes, the user can continue.
 
 ## Turn it on or off
 
@@ -108,6 +114,15 @@ open while 30 workflows were started. This was a light load.
 - After the access token expired, the page renewed it and reopened the stream.
 - After the database listener was cut off, a new task appeared in 1.1 seconds.
 - With the switch off, a new task appeared at the next poll, within 30 seconds.
+
+On the task detail page, with text typed in the form:
+
+| Change made elsewhere | Shown after | Runs |
+|---|---|---|
+| Task completed in another tab | 0.9 seconds, from the click | 2 |
+| Process suspended | 0.8 seconds | 1 |
+| Process terminated | 0.8 to 1.3 seconds | 18 |
+| Process deleted | 0.8 to 1.3 seconds | 6 |
 
 ### Findings to act on
 

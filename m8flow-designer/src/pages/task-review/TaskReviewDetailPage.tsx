@@ -8,6 +8,7 @@ import i18n, { literalTransValues } from '@/i18n';
 import { ApiError } from '@/lib/api';
 import { useCapabilities } from '@/components/session/hooks';
 import { SchemaForm, validateSchemaForm, type JsonSchema } from '@/components/SchemaForm';
+import { Alert } from '@/components/library/alert/Alert';
 import { Breadcrumbs, type BreadcrumbLinkProps } from '@/components/library/breadcrumbs/Breadcrumbs';
 import { Pill, type PillProps } from '@/components/library/pill/Pill';
 import { processInstanceStatusToPillProps } from '@/components/library/pill/processInstanceStatusToPillProps';
@@ -24,6 +25,7 @@ import {
   type TaskReviewApprovalNode,
   type TaskReviewDetail,
 } from '@/lib/tasksApi';
+import { keepTasksFresh } from '@/lib/taskEvents';
 
 // Presentation lives in the frontend (contract §Conventions): the backend
 // returns raw status/event enums and this page owns the wording.
@@ -239,7 +241,8 @@ function InstanceCard({ instance }: { instance: TaskReviewDetail['instance'] }) 
  * summary). Data comes from
  * `fetchTaskReviewDetail` (cookie-scoped, no tenantId); submitting an outcome
  * posts via `submitTaskReview` and returns the reviewer to the inbox. Keyed by
- * the backend `human_task` id from the `:taskId` route param.
+ * the backend `human_task` id from the `:taskId` route param. While the page is
+ * open, live updates refresh everything except the form, so typed input stays.
  */
 export default function TaskReviewDetailPage() {
   const { t } = useTranslation();
@@ -255,6 +258,10 @@ export default function TaskReviewDetailPage() {
   const [notFound, setNotFound] = useState(!validId);
   const [error, setError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  /** The task could be worked on when the page loaded it. */
+  const [openedActive, setOpenedActive] = useState(false);
+  /** A later refresh got a 404: the process was deleted or access was lost. */
+  const [unavailable, setUnavailable] = useState(false);
 
   const [formValues, setFormValues] = useState<Record<string, unknown>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -276,35 +283,58 @@ export default function TaskReviewDetailPage() {
     setNotFound(false);
     setError(null);
 
-    fetchTaskReviewDetail(parsedId)
-      .then((payload) => {
-        if (cancelled) return;
-        setDetail(payload);
-        setFormValues(
-          initialFormValues(payload.form.schema as JsonSchema, payload.form.values),
-        );
-        setErrors({});
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setDetail(null);
-        if (err instanceof ApiError && err.status === 404) {
-          setNotFound(true);
-        } else {
-          setError(err instanceof Error ? err.message : i18n.t('taskReview.detail.loadError'));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    setUnavailable(false);
+
+    const stop = keepTasksFresh((background) =>
+      fetchTaskReviewDetail(parsedId)
+        .then((payload) => {
+          if (cancelled) return;
+          if (background) {
+            // The form belongs to the user now; refresh only what surrounds it.
+            setDetail((current) =>
+              current
+                ? { ...payload, form: current.form, instructions: current.instructions, outcomes: current.outcomes }
+                : payload,
+            );
+            setUnavailable(false);
+            return;
+          }
+          setDetail(payload);
+          setOpenedActive(!payload.task.completed);
+          setFormValues(
+            initialFormValues(payload.form.schema as JsonSchema, payload.form.values),
+          );
+          setErrors({});
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const missing = err instanceof ApiError && err.status === 404;
+          if (background) {
+            // Any other failure keeps the page as it is until the next refresh.
+            if (missing) setUnavailable(true);
+            return;
+          }
+          stop();
+          setDetail(null);
+          if (missing) {
+            setNotFound(true);
+          } else {
+            setError(err instanceof Error ? err.message : i18n.t('taskReview.detail.loadError'));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        }),
+    );
 
     return () => {
       cancelled = true;
+      stop();
     };
   }, [parsedId, validId, loadAttempt]);
 
   function handleSubmit(outcome?: string) {
-    if (!canSubmitTaskReviews || !validId || submitting || !detail || detail.task.completed) return;
+    if (!canSubmitTaskReviews || !validId || submitting || unavailable || !detail || detail.task.completed) return;
     if (detail.instance.status === 'suspended') return;
 
     const validationErrors = validateSchemaForm(detail.form.schema as JsonSchema, formValues);
@@ -410,7 +440,21 @@ export default function TaskReviewDetailPage() {
   const { task, form, instructions, outcomes, approval_chain, activity, instance } = detail;
   const manual = isFormlessManualTask(task.task_type, form.schema as JsonSchema);
   const instanceSuspended = instance.status === 'suspended';
-  const formLocked = !canSubmitTaskReviews || submitting || instanceSuspended || task.completed;
+  const formLocked = !canSubmitTaskReviews || submitting || instanceSuspended || task.completed || unavailable;
+
+  // Not for the user's own submit, which can also be announced before its response arrives.
+  const closedMessage: ParseKeys | null =
+    !openedActive || !canSubmitTaskReviews || submitting || automaticStepFailure
+      ? null
+      : unavailable
+        ? 'taskReview.detail.closedUnavailable'
+        : !task.completed
+          ? null
+          : task.status === 'COMPLETED'
+            ? 'taskReview.detail.closedCompleted'
+            : task.status === 'TERMINATED'
+              ? 'taskReview.detail.closedTerminated'
+              : 'taskReview.detail.closedUnavailable';
 
   return (
     <main className="flex-1 px-11 py-10">
@@ -443,6 +487,12 @@ export default function TaskReviewDetailPage() {
           {task.created_at != null ? ` · ${formatRelativeTime(task.created_at)}` : ''}
         </p>
       </header>
+
+      {closedMessage ? (
+        <Alert tone="warning" role="status" className="mb-6">
+          {t(closedMessage)}
+        </Alert>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
         <div className="min-w-0 space-y-6">

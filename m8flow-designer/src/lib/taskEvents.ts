@@ -2,16 +2,16 @@ import { ApiError, apiFetch } from './api';
 
 /**
  * Live task updates (experimental, see docs/explanation/live-task-events.md).
- * GET /v1.0/m8flow/task-events only says that the user's task list may have
- * changed; the list itself always comes from the normal API. While the stream
- * is closed, refused or switched off, lists poll as before.
+ * GET /v1.0/m8flow/task-events only says that the user's tasks may have
+ * changed; the tasks themselves always come from the normal API. While the stream
+ * is closed, refused or switched off, pages poll.
  */
 export const TASK_EVENTS_PATH = '/v1.0/m8flow/task-events';
 
 export const POLL_INTERVAL_MS = 30_000;
 /** Safety refresh while the stream is open, because events can be lost. */
 export const LIVE_REFRESH_INTERVAL_MS = 5 * 60_000;
-/** A busy task list is fetched at most once per this interval. */
+/** Tasks are fetched at most once per this interval. */
 const MIN_REFRESH_GAP_MS = 1_000;
 /** The server writes at least every 20 s, so a longer silence is a dead connection. */
 const SILENCE_LIMIT_MS = 45_000;
@@ -20,12 +20,12 @@ const MAX_RETRY_MS = 60_000;
 /** The server lost its listener or the switch is off; retrying at once can't help. */
 const UNAVAILABLE_RETRY_MS = 30_000;
 /** Everyone in the tenant gets `tasks.invalidated` at once, so they don't all refetch at once. */
-const INVALIDATED_SPREAD_MS = 2_000;
+const INVALIDATED_SPREAD_MS = 1_000;
 
-/** Called when a list should be refetched, after `delayMs`. */
+/** Called when tasks should be refetched, after `delayMs`. */
 type Listener = (delayMs: number) => void;
 
-// One stream per tab, shared by every mounted list.
+// One stream per tab, shared by everything that shows tasks.
 const listeners = new Set<Listener>();
 let connection: AbortController | null = null;
 let live = false;
@@ -133,12 +133,12 @@ function subscribe(listener: Listener): () => void {
 }
 
 /**
- * Loads a task list now and keeps it fresh until the returned function is
+ * Loads tasks now and keeps them fresh until the returned function is
  * called: on task events, and by polling when there is no stream. `load` gets
  * `true` for every load but the first. Loads never overlap, and a change that
  * arrives during a load causes one more load after it.
  */
-export function keepTaskListFresh(load: (background: boolean) => Promise<void>): () => void {
+export function keepTasksFresh(load: (background: boolean) => Promise<void>): () => void {
   let stopped = false;
   let loading = false;
   let changedWhileLoading = false;

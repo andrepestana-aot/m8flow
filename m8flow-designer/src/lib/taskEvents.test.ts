@@ -6,7 +6,7 @@ vi.mock('./api', async (importOriginal) => ({
 }));
 
 import { ApiError, apiFetch } from './api';
-import { keepTaskListFresh, LIVE_REFRESH_INTERVAL_MS, POLL_INTERVAL_MS, TASK_EVENTS_PATH } from './taskEvents';
+import { keepTasksFresh, LIVE_REFRESH_INTERVAL_MS, POLL_INTERVAL_MS, TASK_EVENTS_PATH } from './taskEvents';
 
 const mockFetch = vi.mocked(apiFetch);
 const CREATED = 'event: task.created\ndata: {"task_id":1}\n\n';
@@ -54,11 +54,11 @@ afterEach(() => {
   mockFetch.mockReset();
 });
 
-describe('keepTaskListFresh', () => {
+describe('keepTasksFresh', () => {
   it('refreshes on an event, and only every 5 minutes without one', async () => {
     const streams = serveStreams();
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2_000);
     expect(load.mock.calls).toEqual([[false], [true]]); // first load, then the catch-up
     expect(mockFetch).toHaveBeenCalledWith(TASK_EVENTS_PATH, expect.anything());
@@ -83,7 +83,7 @@ describe('keepTaskListFresh', () => {
   it('reads an event that arrives in two pieces', async () => {
     const streams = serveStreams();
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2_000);
     streams[0].send('event: task.cre');
     await later(1_000);
@@ -97,7 +97,7 @@ describe('keepTaskListFresh', () => {
     const streams = serveStreams();
     let finish = () => {};
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2_000);
     load.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
     streams[0].send(CREATED);
@@ -117,7 +117,7 @@ describe('keepTaskListFresh', () => {
   it('polls while the stream is refused, and refreshes when it comes back', async () => {
     mockFetch.mockRejectedValue(new ApiError(TASK_EVENTS_PATH, 503));
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2 * POLL_INTERVAL_MS + 100);
     expect(load).toHaveBeenCalledTimes(3);
 
@@ -131,7 +131,7 @@ describe('keepTaskListFresh', () => {
   it('reconnects and catches up after the server closes the stream', async () => {
     const streams = serveStreams();
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2_000);
     streams[0].end();
     await later(1_100);
@@ -141,7 +141,7 @@ describe('keepTaskListFresh', () => {
 
   it('drops a silent connection', async () => {
     const streams = serveStreams();
-    stop = keepTaskListFresh(vi.fn().mockResolvedValue(undefined));
+    stop = keepTasksFresh(vi.fn().mockResolvedValue(undefined));
     await later(47_000);
     expect(streams).toHaveLength(2);
   });
@@ -149,7 +149,7 @@ describe('keepTaskListFresh', () => {
   it.each([403, 404])('stops asking for the stream after a %d and keeps polling', async (status) => {
     mockFetch.mockRejectedValue(new ApiError(TASK_EVENTS_PATH, status));
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(10 * POLL_INTERVAL_MS + 100);
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(load).toHaveBeenCalledTimes(11);
@@ -158,7 +158,7 @@ describe('keepTaskListFresh', () => {
   it('closes the stream in a hidden tab and catches up when it is shown', async () => {
     const streams = serveStreams();
     const load = vi.fn().mockResolvedValue(undefined);
-    stop = keepTaskListFresh(load);
+    stop = keepTasksFresh(load);
     await later(2_000);
     setVisibility('hidden');
     await later(3 * POLL_INTERVAL_MS);
@@ -174,8 +174,8 @@ describe('keepTaskListFresh', () => {
   it('shares one stream between lists and closes it with the last one', async () => {
     const streams = serveStreams();
     const [first, second] = [vi.fn().mockResolvedValue(undefined), vi.fn().mockResolvedValue(undefined)];
-    const stopFirst = keepTaskListFresh(first);
-    stop = keepTaskListFresh(second);
+    const stopFirst = keepTasksFresh(first);
+    stop = keepTasksFresh(second);
     await later(2_000);
     expect(streams).toHaveLength(1);
     streams[0].send(CREATED);

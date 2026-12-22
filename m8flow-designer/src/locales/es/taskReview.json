@@ -28,6 +28,9 @@
     "unknownSubmitter": "Desconocido",
     "taskForm": "Formulario de la tarea",
     "instanceSuspended": "Esta instancia de proceso está suspendida. Reanúdela antes de enviar.",
+    "closedCompleted": "Esta tarea ya está completada. Sus datos no se enviaron.",
+    "closedTerminated": "El proceso se terminó. Sus datos no se enviaron.",
+    "closedUnavailable": "Esta tarea ya no está disponible. Sus datos no se enviaron.",
     "submit": "Enviar",
     "status": {
       "ready": "Pendiente de su revisión",

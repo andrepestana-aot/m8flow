@@ -17,7 +17,7 @@ import {
   type TaskReviewPagination,
   type TaskReviewSort,
 } from '@/lib/tasksApi';
-import { keepTaskListFresh } from '@/lib/taskEvents';
+import { keepTasksFresh } from '@/lib/taskEvents';
 
 const PER_PAGE = 20;
 /** Tasks created within this window get a "New" pill. */
@@ -56,7 +56,7 @@ export default function TaskReviewInboxPage() {
     setLoading(true);
     setError(null);
 
-    const stop = keepTaskListFresh((background) =>
+    const stop = keepTasksFresh((background) =>
       fetchTaskReviewList({ page, perPage: PER_PAGE, tenantId: scopedTenantId ?? undefined, sort })
         .then(({ results, pagination: pg }) => {
           if (!cancelled) {
