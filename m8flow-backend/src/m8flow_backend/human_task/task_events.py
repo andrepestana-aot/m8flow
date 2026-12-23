@@ -51,6 +51,11 @@ class Settings:
     pending_limit: int = 5000
     lookup_threads: int = 2
     lookup_timeout: float = 5.0
+    # Everyone who gets an event fetches at once. Pacing shared events keeps a large group
+    # from taking all of the process's capacity; the last member waits longer instead.
+    shared_event_interval: float = 0.05
+    # Must end before the server's graceful shutdown limit (10 s in run_m8flow_backend.sh).
+    drain_seconds: float = 6.0
     check_seconds: float = 10.0
     max_backoff: float = 30.0
 
@@ -181,6 +186,9 @@ class TaskEventHub:
         self._last_check: float | None = None
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
+        self._draining: asyncio.Task | None = None
+        self._paced: dict[Client, dict[bytes, float]] = {}  # message -> its age when queued
+        self._pacer: asyncio.TimerHandle | None = None
         self._pool = ThreadPoolExecutor(self.settings.lookup_threads, thread_name_prefix="task-events-lookup")
 
     # Lifecycle
@@ -188,8 +196,27 @@ class TaskEventHub:
     async def start(self) -> None:
         self._tasks = [asyncio.create_task(self._listen()), asyncio.create_task(self._distribute())]
 
+    def drain(self) -> None:
+        """Close the streams one by one, so their clients don't all reconnect elsewhere at once.
+
+        The server only stops the hub after every connection has ended, so without this it
+        would wait for the open streams until its shutdown limit.
+        """
+        if self._draining is None:
+            self._draining = asyncio.create_task(self._close_gradually())
+
+    async def _close_gradually(self) -> None:
+        clients = self._all_clients()
+        random.shuffle(clients)
+        for client in clients:
+            client.close("stopped")
+            await asyncio.sleep(min(0.025, self.settings.drain_seconds / len(clients)))
+
     async def stop(self) -> None:
+        if self._draining is not None:
+            self._draining.cancel()
         self._set_state("stopped")
+        self._report()  # or the last export would still say "on"
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -205,6 +232,7 @@ class TaskEventHub:
         if state != "on":
             self._pending.clear()
             self._overflowed.clear()
+            self._paced.clear()
             for client in self._all_clients():
                 client.close(state)
 
@@ -230,6 +258,7 @@ class TaskEventHub:
 
     def unregister(self, client: Client) -> None:
         self._clients[client.tenant_id][client.user_id].discard(client)
+        self._paced.pop(client, None)
         self.streams -= 1
         set_task_event_streams_open(self.streams)
         self._drop_empty(client.tenant_id, client.user_id)
@@ -327,9 +356,7 @@ class TaskEventHub:
             await asyncio.gather(*(self._deliver(*item) for item in by_tenant.items()))
 
     def _invalidate_tenant(self, tenant_id: str, received_at: float) -> None:
-        for group in self._clients.get(tenant_id, {}).values():
-            for client in group:
-                client.push(invalidated(tenant_id), received_at)
+        self._send(invalidated(tenant_id), received_at, list(self._clients.get(tenant_id, {}).values()))
 
     async def _deliver(self, tenant_id: str, changes: dict[Change, float]) -> None:
         if tenant_id not in self._clients:
@@ -347,7 +374,7 @@ class TaskEventHub:
             record_task_event_fallback("lookup_failed")
             self._invalidate_tenant(tenant_id, min(changes.values()))
             return
-        messages: dict[int, dict[bytes, float]] = {}
+        audiences: dict[bytes, tuple[float, set[int]]] = {}
         for change, received_at in changes.items():
             if change.task_id is not None:
                 instance_id, users = found.by_task.get(change.task_id, (None, set()))
@@ -362,11 +389,33 @@ class TaskEventHub:
                     _KINDS[change.kind],
                     {"task_id": change.task_id, "process_instance_id": instance_id, "tenant_id": tenant_id},
                 )
-            for user_id in users:
-                messages.setdefault(user_id, {}).setdefault(message, received_at)
+            audiences.setdefault(message, (received_at, set()))[1].update(users)
         # Looked up again: clients may have come or gone while the query ran.
         connected = self._clients.get(tenant_id, {})
-        for user_id, unique in messages.items():
-            for client in connected.get(user_id, ()):
-                for message, received_at in unique.items():
-                    client.push(message, received_at)
+        for message, (received_at, users) in audiences.items():
+            self._send(message, received_at, [connected[user_id] for user_id in users if user_id in connected])
+
+    def _send(self, message: bytes, received_at: float, users: list[set[Client]]) -> None:
+        """Send at once to a single user, and in turn to several."""
+        if len(users) == 1:
+            for client in users[0]:
+                client.push(message, received_at)
+            return
+        clients = [client for group in users for client in group]
+        random.shuffle(clients)  # so that nobody is always last
+        now = time.monotonic()
+        for client in clients:
+            self._paced.setdefault(client, {}).setdefault(message, now - received_at)
+        if self._pacer is None:
+            self._pace()
+
+    def _pace(self) -> None:
+        """Serve the client that has waited longest, then come back for the next."""
+        self._pacer = None
+        if not self._paced:
+            return
+        client = next(iter(self._paced))
+        now = time.monotonic()
+        for message, age in self._paced.pop(client).items():
+            client.push(message, now - age)  # the metric leaves out the deliberate wait
+        self._pacer = asyncio.get_running_loop().call_later(self.settings.shared_event_interval, self._pace)

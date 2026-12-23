@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import signal
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -96,14 +99,36 @@ def _create_task_event_hub():
     return TaskEventHub(dsn, Settings(**task_events_settings()))
 
 
+def _drain_on_stop_signal(hub) -> None:
+    """Uvicorn runs the lifespan shutdown only after open streams have ended, so act on the signal itself."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    loop = asyncio.get_running_loop()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        server_handler = signal.getsignal(number)
+        if not callable(server_handler):
+            continue
+
+        def handle(signum, frame, server_handler=server_handler):
+            loop.call_soon_threadsafe(hub.drain)
+            server_handler(signum, frame)
+
+        signal.signal(number, handle)
+
+
 def _lifespan(hub):
+    from m8flow_telemetry.bootstrap import flush_metrics
+
     @asynccontextmanager
     async def lifespan(_app):
         await hub.start()
+        _drain_on_stop_signal(hub)
         try:
             yield
         finally:
             await hub.stop()
+            # Uvicorn re-raises the signal, which skips the exporter's own exit hook.
+            await asyncio.to_thread(flush_metrics)
 
     return lifespan
 

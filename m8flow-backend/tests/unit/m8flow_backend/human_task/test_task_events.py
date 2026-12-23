@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import time
 
 import pytest
@@ -115,6 +116,66 @@ def test_the_wait_is_measured_from_the_oldest_queued_event():
         assert await client.next(1) == (b"c", 30.0)
 
     _with_hub(scenario)
+
+
+def test_shared_events_are_paced_and_merged_while_personal_ones_are_immediate():
+    everyone = set(range(20))
+
+    def lookup(_tenant_id, task_ids, _instance_ids):
+        return Recipients({task: (1, everyone if task < 100 else {99}) for task in task_ids}, {})
+
+    async def scenario(hub):
+        group = [hub.register("acme", user) for user in everyone]
+        person = hub.register("acme", 99)
+        received = {}
+
+        async def wait(client):
+            data, arrived_at = await client.next(3)
+            received[client] = data, time.monotonic(), time.monotonic() - arrived_at
+
+        started = time.monotonic()
+        waiting = [asyncio.create_task(wait(client)) for client in group]
+        hub.receive(_note("acme", 1))
+        await asyncio.sleep(0.05)
+        hub.receive(_note("acme", 2))
+        hub.receive(_note("acme", 100))
+        assert (await person.next(1))[0]
+        assert time.monotonic() - started < 0.2
+        await asyncio.gather(*waiting)
+        times = sorted(at for _, at, _ in received.values())
+        assert times[-1] - times[0] > 0.35  # 19 intervals of 20 ms
+        assert any(data.count(b"event:") == 2 for data, _, _ in received.values())
+        # The deliberate wait isn't reported, also for an event that joined a waiting client later.
+        assert all(0 <= delay < 0.2 for _, _, delay in received.values())
+
+        hub.receive(_note("acme", 3))
+        await asyncio.sleep(0.05)
+        for client in group:
+            hub.unregister(client)
+        assert not hub._paced
+
+    _with_hub(scenario, lookup=lookup, shared_event_interval=0.02)
+
+
+def test_a_stop_signal_closes_streams_gradually_and_still_reaches_the_server(monkeypatch):
+    from m8flow_backend.app import _drain_on_stop_signal
+
+    async def scenario(hub):
+        seen = []
+        monkeypatch.setattr(signal, "getsignal", lambda _number: lambda *args: seen.append(args[0]))
+        handlers = {}
+        monkeypatch.setattr(signal, "signal", handlers.__setitem__)
+        _drain_on_stop_signal(hub)
+        clients = [hub.register("acme", user) for user in range(20)]
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+        assert seen == [signal.SIGTERM]
+        await asyncio.sleep(0.1)
+        closed = [client.closed for client in clients]
+        assert None in closed and "stopped" in closed  # the rest is still served
+        await asyncio.sleep(0.4)
+        assert {client.closed for client in clients} == {"stopped"}
+
+    _with_hub(scenario, drain_seconds=0.2)
 
 
 def test_stream_limits_and_cleanup():

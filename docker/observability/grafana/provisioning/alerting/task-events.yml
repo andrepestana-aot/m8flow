@@ -1,0 +1,161 @@
+# Grafana-managed alert rules for live task events (docs/explanation/live-task-events.md).
+#
+# noDataState is OK because the feature is optional: a deployment without it
+# sends none of these metrics. A backend that is down needs its own alert.
+#
+# There is no rule on task_events_listener_last_check_seconds. A replica that
+# stopped keeps its last value for about 5 minutes, so it would fire on deploys.
+#
+# See vault.yml for the datasource and routing notes; import-alerts.py loads
+# this file into a Grafana whose provisioning directory can't be written.
+apiVersion: 1
+groups:
+- orgId: 1
+  name: task-events
+  folder: M8Flow
+  interval: 1m
+  rules:
+  - uid: task-events-queue-filling
+    title: PostgreSQL notification queue filling
+    condition: B
+    for: 2m
+    noDataState: OK
+    execErrState: Error
+    labels:
+      severity: critical
+      service: m8flow-backend
+    annotations:
+      summary: PostgreSQL's notification queue is over 10% full
+      description: When this queue is full, every commit that changes a task fails, so workflows stop. Turn off the switch
+        in m8flow_task_event_switch to stop new notifications, then find the session that listens without reading (pg_stat_activity,
+        long transactions) and end it.
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: task_events_notify_queue_usage
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.1
+  - uid: task-events-listener-lost
+    title: Live task events listener lost
+    condition: B
+    for: 3m
+    noDataState: OK
+    execErrState: Error
+    labels:
+      severity: warning
+      service: m8flow-backend
+    annotations:
+      summary: A backend replica can't receive task notifications
+      description: Its clients poll every 30 seconds, and workflows are not affected. Check the backend log for task_events.listener_failed.
+        A connection pooler that doesn't support LISTEN gives the same symptom.
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: task_events_listener_state{state="lost"}
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+  - uid: task-events-streams-refused
+    title: Live task event streams refused
+    condition: B
+    for: 5m
+    noDataState: OK
+    execErrState: Error
+    labels:
+      severity: warning
+      service: m8flow-backend
+    annotations:
+      summary: Live task event streams are refused ({{ $labels.reason }})
+      description: limit means M8FLOW_TASK_EVENTS_MAX_STREAMS or the per-user limit was reached, so add replicas or raise
+        it. check_failed means the login check failed with a server error. Refused clients poll.
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: increase(task_events_streams_refused_total{reason=~"limit|check_failed"}[10m])
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+  - uid: task-events-slow-delivery
+    title: Live task events delivered slowly
+    condition: B
+    for: 10m
+    noDataState: OK
+    execErrState: Error
+    labels:
+      severity: warning
+      service: m8flow-backend
+    annotations:
+      summary: Live task events take over a second to leave the backend
+      description: The target from commit to screen is 2 seconds. Check the database and the backend's CPU.
+    data:
+    - refId: A
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: prometheus
+      model:
+        refId: A
+        expr: histogram_quantile(0.95, sum by (instance, le) (rate(task_events_delivery_duration_milliseconds_bucket[10m])))
+        instant: true
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: B
+      datasourceUid: __expr__
+      model:
+        refId: B
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 1000

@@ -24,7 +24,8 @@ Dashboards and datasources are provisioned from this directory at startup.
 3. Use the app for a minute, then refresh dashboards. Service log panels expect OTLP labels like `service_name="m8flow-backend"`.
 4. **Application Health dashboard:** `M8Flow Application Health` (`m8flow-application`) is service UP/DOWN (backend, frontend, celery, nats, nats-consumer, node-wire, keycloak, postgres), HTTP rate/5xx/p99, and **process instances created / completed / tasks completed**. Latency and instance duration need a backend image that emits `request completed` (`duration_ms`) and `process instance completed` (`duration_seconds`).
 5. **SQL / Postgres dashboard:** `M8Flow SQL / Postgres` (`m8flow-postgres`) is query rate, statement latency, cache hit, sequential scans, and slow-query logs. It needs `postgres_exporter` (this stack), `pg_stat_statements` on `m8flow-db` (compose enables it), and a backend image that emits `sql_duration_ms` / `sql_query_count` on `request completed`.
-6. In **Explore → Loki**, try `{service_name="keycloak"}` or `{container=~".*keycloak.*"}` for Docker-tailed stdout before OTLP is enabled.
+6. **Live Task Events dashboard:** `M8Flow Live Task Events` (`m8flow-task-events`) stays at 0 unless live task events are enabled. See [About live task events](../../docs/explanation/live-task-events.md) for the metrics and alerts.
+7. In **Explore → Loki**, try `{service_name="keycloak"}` or `{container=~".*keycloak.*"}` for Docker-tailed stdout before OTLP is enabled.
 
 ## LogQL (structured logs)
 

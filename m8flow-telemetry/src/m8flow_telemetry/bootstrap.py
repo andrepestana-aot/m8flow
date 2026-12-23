@@ -67,6 +67,14 @@ def get_meter() -> Any:
     return _METER
 
 
+def flush_metrics(timeout_millis: int = 2000) -> None:
+    """Export now instead of at the next interval, for a process that is about to end."""
+    if is_telemetry_enabled():
+        force_flush = getattr(metrics.get_meter_provider(), "force_flush", None)
+        if force_flush is not None:
+            force_flush(timeout_millis)
+
+
 def setup(
     service_name: str,
     *,
